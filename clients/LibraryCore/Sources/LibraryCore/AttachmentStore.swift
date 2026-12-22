@@ -19,7 +19,7 @@ extension DocumentStore {
         let ext = URL(fileURLWithPath: fileName).pathExtension.lowercased().filter { $0.isLetter || $0.isNumber }.prefix(12)
         let path = "media/" + id + (ext.isEmpty ? "" : "." + ext)
         let asset = LibraryAsset(blobId: id, path: path, sha256: BlobIntegrity.sha256(data), size: Int64(data.count), mime: mime)
-        try installAttachment(data: data, asset: asset, state: "local")
+        try writeVerifiedAttachment(data: data, asset: asset, state: "local")
         return asset
     }
 
@@ -82,25 +82,28 @@ extension DocumentStore {
 
     public func registerAttachment(path: String, mime: String) throws -> LibraryAsset {
         let url = try resolveAttachment(path: path)
-        guard let data = try? Data(contentsOf: url) else { throw TransferError.missingFile }
-        guard data.count <= 50_000_000 else { throw TransferError.tooLarge }
-        let hash = BlobIntegrity.sha256(data)
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw TransferError.missingFile }
+        guard size <= 50_000_000 else { throw TransferError.tooLarge }
+        let hash = try Self.catalogFileHash(url)
         let relative = String(url.path.dropFirst(try canonicalAttachmentURL(root).path.count + 1))
         if let id = try db.read({ try String.fetchOne($0, sql: "SELECT blob_id FROM blob_transfers WHERE local_path=? AND sha256=? LIMIT 1", arguments: [relative,hash]) }), let saved = try transfer(blobId: id) { return saved.asset }
-        let asset = LibraryAsset(blobId: UUID().uuidString.lowercased(), path: relative, sha256: hash, size: Int64(data.count), mime: mime)
+        let asset = LibraryAsset(blobId: UUID().uuidString.lowercased(), path: relative, sha256: hash, size: Int64(size), mime: mime)
         try updateTransfer(asset, uploadId: nil, state: "local")
         return asset
     }
 
     /// Records a file fetched on demand. This is not an edit and is not uploaded.
-    public func rememberLocalPDFPath(id: String, path: String) throws {
+    public func rememberLocalPDFPath(id: String, path: String, expectedBlobID: String? = nil) throws {
         let url = try resolveAttachment(path: path)
         guard FileManager.default.fileExists(atPath: url.path) else { throw TransferError.missingFile }
         try db.write { db in
-            try db.execute(sql: "UPDATE working_documents SET pdf_path=? WHERE id=?", arguments: [url.path, id])
-            if let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) {
-                try reindex(mapDoc(row), db: db)
-            }
+            // A replacement may have arrived while the old blob was in flight.
+            // Only publish the path. The reader builds its full-text index off the opening path.
+            try db.execute(sql: """
+                UPDATE working_documents SET pdf_path=? WHERE id=? AND kind='pdf'
+                AND (? IS NULL OR pdf_blob_id=?)
+                """, arguments: [url.path, id, expectedBlobID, expectedBlobID])
+            guard db.changesCount > 0 else { throw StoreError.notFound }
         }
     }
 
@@ -108,6 +111,10 @@ extension DocumentStore {
         guard UUID(uuidString: asset.blobId) != nil, Int64(data.count) == asset.size else { throw TransferError.hashMismatch }
         guard asset.path.hasPrefix("media/"), !asset.path.hasPrefix("/"), !asset.path.contains("\\") else { throw TransferError.invalidPath }
         try BlobIntegrity.verify(data, hash: asset.sha256)
+        try writeVerifiedAttachment(data: data, asset: asset, state: state)
+    }
+
+    private func writeVerifiedAttachment(data: Data, asset: LibraryAsset, state: String) throws {
         let url = try resolveAttachment(path: asset.path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)

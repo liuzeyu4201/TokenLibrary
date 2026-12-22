@@ -712,8 +712,7 @@ public final class DocumentStore: @unchecked Sendable {
             """)
     }
 
-    func reindex(_ doc: LibraryDocument, db: Database, verifyExistingChunks: Bool = false) throws {
-        let metadata = doc.name + "\n" + doc.markdown + "\n" + doc.catalog.searchText
+    private func pdfFile(_ doc: LibraryDocument) throws -> (URL?, String?, Int64) {
         var pdfURL: URL?, pdfIdentity: String?, pdfByteCount: Int64 = 0
         if doc.kind == .pdf, let path = doc.pdfPath {
             let originalURL = URL(fileURLWithPath: path).standardizedFileURL
@@ -737,6 +736,38 @@ public final class DocumentStore: @unchecked Sendable {
                 pdfIdentity = "pdf-text-v2:" + BlobIntegrity.sha256(try JSONEncoder().encode(identityParts))
             }
         }
+        return (pdfURL, pdfIdentity, pdfByteCount)
+    }
+
+    /// Only extract from an unpresented document. Live Text in PDFView must
+    /// never become searchable or provide the coordinates of a saved excerpt.
+    public func readerPages(for document: LibraryDocument) throws -> [String] {
+        let (url, identity, size) = try pdfFile(document)
+        guard let url, let identity else { throw TransferError.missingFile }
+        if let json = try db.read({ try String.fetchOne($0, sql:
+            "SELECT pages_json FROM pdf_page_text_cache WHERE identity=?", arguments: [identity]) }),
+           let pages = try? JSONDecoder().decode([String].self, from: Data(json.utf8)) {
+            return pages
+        }
+        try Task.checkCancellation()
+        let pages = try PDFSearchText.pages(from: url)
+        try Task.checkCancellation()
+        guard try pdfFile(document).1 == identity else { throw TransferError.hashMismatch }
+        if size <= 8_000_000 {
+            try db.write { db in
+                guard let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=? AND state='active'", arguments: [document.id]) else { return }
+                let latest = mapDoc(row)
+                guard try pdfFile(latest).1 == identity else { return }
+                try reindex(latest, db: db, preparedPDF: (identity, pages))
+            }
+        }
+        return pages
+    }
+
+    func reindex(_ doc: LibraryDocument, db: Database, verifyExistingChunks: Bool = false,
+                 preparedPDF: (identity: String, pages: [String])? = nil) throws {
+        let metadata = doc.name + "\n" + doc.markdown + "\n" + doc.catalog.searchText
+        let (pdfURL, pdfIdentity, pdfByteCount) = try pdfFile(doc)
         // Most reading-position saves stop here: no page-cache decoding, PDF IO or FTS writes.
         // Files already indexed are reused from the page cache. A large PDF that has
         // never been indexed stays on disk; reading it would build the page text in memory.
@@ -774,8 +805,10 @@ public final class DocumentStore: @unchecked Sendable {
                let decoded = try? JSONDecoder().decode([String].self, from: Data(cached.utf8)) {
                 pages = decoded; cachedPDFIdentity = identity
             }
-            else if pdfByteCount <= 8_000_000, let data = try? Data(contentsOf: url) {
-                pages = pdfPageTextExtractor(data)
+            else if pdfByteCount <= 8_000_000,
+                    let extracted = preparedPDF.flatMap({ $0.identity == identity ? $0.pages : nil })
+                        ?? (try? Data(contentsOf: url)).map(pdfPageTextExtractor) {
+                pages = extracted
                 let encoded = String(decoding: try JSONEncoder().encode(pages), as: UTF8.self)
                 try db.execute(sql: "INSERT OR REPLACE INTO pdf_page_text_cache(identity,pages_json) VALUES (?,?)", arguments: [identity,encoded])
                 cachedPDFIdentity = identity

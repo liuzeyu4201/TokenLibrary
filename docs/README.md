@@ -1,13 +1,14 @@
 # TokenLibrary 文档中心
 
-更新：2026-09-27。这里按读者和类别指向权威文档，不复制正文。
+更新于 2026-12-22。这里按读者和类别指向权威文档，不复制正文。
 
-当前主线：**以书籍、论文和笔记为中心的个人资料库；先把保存、连接、同步、导出做可信，再增加资料组织与研究功能。**
+Mac 和 iPhone 客户端已经接入[家庭图书馆书架](product/family-library/README.md)。当前沿用原有账号和文件存储。可在浏览器打开[交互原型](product/family-library/index.html)，预览后续的成员切换与共享体验。
 
 ## 按读者
 
 | 你要… | 打开 |
 | --- | --- |
+| 设计家庭电子书馆 | [已选定的视觉规范](product/family-library/README.md#视觉规范)、[交互原型](product/family-library/index.html)、[数据与同步设计](product/family-library/architecture.md) |
 | 理解个人图书馆怎么用 | [产品设计](product/personal-library-archive.md) |
 | 看当前证据和未关闭项 | [开发与验收状态](testing/development-status.md) |
 | 看实施顺序和退出标准 | [实施路线](plans/roadmap.md) |
@@ -22,7 +23,7 @@
 
 | 类别 | 权威文档 | 索引 |
 | --- | --- | --- |
-| 产品 | [个人图书馆与档案馆](product/personal-library-archive.md) | 本页 |
+| 产品 | [家庭电子书馆草案](product/family-library/README.md)、[个人图书馆与档案馆](product/personal-library-archive.md) | 本页 |
 | 研究 | [体验评估](research/product-experience-audit.md)、[参考产品](research/reference-products.md)、[服务端可靠性调查](research/server-reliability-audit.md) | 本页 |
 | 路线 | [实施路线](plans/roadmap.md)、[待实现](plans/unimplemented.md) | 本页 |
 | 架构 | [组件边界](architecture/README.md) | 该页 |

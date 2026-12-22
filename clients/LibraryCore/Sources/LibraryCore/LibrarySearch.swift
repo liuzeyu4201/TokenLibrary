@@ -48,6 +48,18 @@ extension DocumentStore {
 }
 
 enum PDFSearchText {
+    static func pages(from url: URL) throws -> [String] {
+        #if canImport(PDFKit)
+        guard let document = PDFDocument(url: url), !document.isLocked else { throw StoreError.notFound }
+        return try (0..<document.pageCount).map { index in
+            try Task.checkCancellation()
+            return autoreleasepool { document.page(at: index)?.string ?? "" }
+        }
+        #else
+        return pages(from: try Data(contentsOf: url))
+        #endif
+    }
+
     static func pages(from data: Data) -> [String] {
         #if canImport(PDFKit)
         guard let document = PDFDocument(data: data) else { return [] }

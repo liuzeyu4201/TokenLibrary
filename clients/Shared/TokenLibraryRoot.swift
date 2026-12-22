@@ -112,11 +112,15 @@ final class AppModel: ObservableObject {
     private var syncRequested = false
     private var syncRunID: UUID?
     let deviceId:String
-    @Published var documents: [LibraryDocument] = []
+    private(set) var shelfRevision = 0
+    @Published var documents: [LibraryDocument] = [] {
+        didSet { shelfRevision &+= 1 }
+    }
     @Published var libraryInventory:LegacyLibraryInventory?
     @Published var sourceReturnContext:SourceReturnContext?
     @Published var selectedId: String? {
         didSet {
+            if oldValue != selectedId { openRun = UUID(); openProgress = nil; openDownloadError = nil }
             if sourceReturnContext?.sourceID != selectedId { sourceReturnContext=nil }
             selectedPage=nil;pdfNavigationRequest=nil
             navigationSearch=""
@@ -127,6 +131,8 @@ final class AppModel: ObservableObject {
     @Published var searchResults:[LibrarySearchHit]=[]
     @Published var searchTruncated=false
     @Published var openDownloadError: String?
+    @Published var openProgress: Double?
+    private var openRun = UUID()
     @Published var searching=false
     @Published var searchCoverage:LibrarySearchCoverage?
     @Published var navigationSearch=""
@@ -136,6 +142,7 @@ final class AppModel: ObservableObject {
     @Published var renameDraft = ""
     @Published var banner = "" { didSet { bannerIsConnectionStatus=false } }
     private var bannerIsConnectionStatus=false
+    var libraryNotice: String? { bannerIsConnectionStatus || banner.isEmpty ? nil : banner }
     @Published var currentFolder = "root" {
         didSet { preferences.set(currentFolder, forKey: "library.lastFolder") }
     }
@@ -353,8 +360,8 @@ final class AppModel: ObservableObject {
         if let page { requestPDFPage(page,document:document,verifiedHash:hash) }
     }
     func requestPDFPage(_ page:Int,document:LibraryDocument,verifiedHash:String?=nil) {
-        guard document.kind == .pdf,let path=document.pdfPath,
-              let hash=verifiedHash ?? (try? DocumentStore.catalogFileHash(URL(fileURLWithPath:path))) else { return }
+        guard document.kind == .pdf,
+              let hash = verifiedHash ?? document.pdfPath.flatMap({ try? DocumentStore.catalogFileHash(URL(fileURLWithPath: $0)) }) else { return }
         selectedPage=page
         pdfNavigationRequest=PDFReadingNavigation(sourceIdentity:PDFReadingSource.identity(for:document),fileHash:hash,pageIndex:page)
     }
@@ -371,9 +378,13 @@ final class AppModel: ObservableObject {
                   PDFReadingSource.identity(for:current) == event.source.identity else { return false }
             if let previous=current.catalog.readingPositions.first(where:{$0.deviceID == deviceId}),
                previous.pageIndex == event.pageIndex,previous.fileHash == hash,previous.totalPages == event.source.pageCount { return true }
-            _ = try store.recordCatalogReadingPosition(id:documentID,deviceID:deviceId,pageIndex:event.pageIndex,
+            let updated = try store.recordCatalogReadingPosition(id:documentID,deviceID:deviceId,pageIndex:event.pageIndex,
                                                        totalPages:event.source.pageCount,fileHash:hash)
-            catalogChanged();return true
+            if let index = documents.firstIndex(where: { $0.id == documentID }) {
+                documents[index] = updated
+            }
+            if client != nil && !isLocalWorkspace { requestSync() }
+            return true
         } catch { reportLocal("保存阅读位置",error:error);return false }
     }
     func openDocumentLink(_ url: URL) {
@@ -720,21 +731,41 @@ final class AppModel: ObservableObject {
     }
 
     func materializeOpenedDocument(_ id: String) async {
+        let activeStore = store
+        let run = UUID()
+        openRun = run
         openDownloadError = nil
-        guard let doc = try? store.loadDocument(id: id), documentNeedsLocalFile(doc) else { return }
-        guard let client else {
-            openDownloadError = "登录后才能从服务器下载这一本。"
-            return
-        }
+        openProgress = nil
+        guard let doc = try? activeStore.loadDocument(id: id) else { return }
         do {
-            _ = try await client.downloadOpenedDocument(doc, store: store)
-            reload()
-            if let current = try? store.loadDocument(id: id), documentNeedsLocalFile(current) {
-                openDownloadError = "文件没有保存到手机上。"
+            if documentNeedsLocalFile(doc) {
+                guard let client, !isLocalWorkspace else {
+                    openDownloadError = "登录后才能从服务器下载这一本。"
+                    return
+                }
+                _ = try await client.downloadOpenedDocument(doc, store: activeStore) { [weak self] bytes, total in
+                    Task { @MainActor in
+                        guard let self, self.openRun == run, self.store === activeStore, total > 0 else { return }
+                        self.openProgress = Double(bytes) / Double(total)
+                    }
+                }
             }
+            guard !Task.isCancelled, run == openRun, activeStore === store, selectedId == id,
+                  let current = try activeStore.loadDocument(id: id) else { return }
+            if documentNeedsLocalFile(current) { openDownloadError = "文件暂时不可用，请重试。" }
+            if current.kind == .pdf, let index = documents.firstIndex(where: { $0.id == id }),
+               documents[index] != current {
+                if let navigation = pdfNavigationRequest,
+                   navigation.sourceIdentity == PDFReadingSource.identity(for: doc), doc.pdfBlobId == current.pdfBlobId {
+                    requestPDFPage(navigation.pageIndex, document: current, verifiedHash: navigation.fileHash)
+                }
+                documents[index] = current
+            }
+            openRun = UUID()
+            openProgress = nil
         } catch {
+            guard !Task.isCancelled, run == openRun, activeStore === store, selectedId == id else { return }
             openDownloadError = error.localizedDescription
-            reportLocal("下载", error: error)
         }
     }
 
@@ -744,7 +775,7 @@ final class AppModel: ObservableObject {
         guard syncTask == nil else { return }
         let activeStore=store,rootID=session?.rootId,runID=UUID()
         syncRunID=runID
-        syncTask = Task {
+        syncTask = Task { [self] in
             guard !Task.isCancelled,syncRunID == runID,activeStore === store,activeClient === client else { return }
             syncing = true
             defer {
@@ -873,23 +904,32 @@ final class AppModel: ObservableObject {
         if ext != "pdf" {
             let result=try store.importMarkdownFile(url:url,parentID:currentFolder)
             importNotice=result.warnings.isEmpty ? nil : result.warnings.joined(separator:"\n\n")
-            reload();selectedId=result.document.id;requestSync();return
+            reload()
+            // The shelf omits note bodies. Keep the one we just imported available
+            // immediately, without loading every other note in the library.
+            if let index = documents.firstIndex(where: { $0.id == result.document.id }) {
+                documents[index].markdown = result.document.markdown
+            }
+            selectedId = result.document.id
+            requestSync()
+            return
         }
         let name = uniqueName(url.lastPathComponent, parent: currentFolder,kind:.pdf)
         guard validName(name) else { throw CocoaError(.fileReadInvalidFileName) }
         let data = try PDFImportValidation.read(url: url)
         var metadata=CatalogMetadata(category:ext == "pdf" ? .unclassified : .note)
         metadata.inbox=true;metadata.originalFilename=url.lastPathComponent
-        metadata.originalFileHash=BlobIntegrity.sha256(data);metadata.importedAt=Date()
+        metadata.importedAt=Date()
         do {
             let asset=try store.importAttachment(data:data,fileName:name,mime:"application/pdf")
+            metadata.originalFileHash = asset.sha256
             let dest=try store.resolveAttachment(path:asset.path)
             let doc = LibraryDocument(
                 id: UUID().uuidString.lowercased(), kind: .pdf, parentId: currentFolder, name: name,
                 markdown: "", pdfPath: dest.path, revision: 0, localGeneration: 0,
                 state: "active", purgeAt: nil, status: .pending, annotationsJSON: "[]",metadataJSON:try metadata.json(),pdfBlobId:asset.blobId
             )
-            _ = try store.createDocument(doc)
+            _ = try store.createDocument(doc, deferPDFText: true)
             selectedId = doc.id
         }
         reload()
@@ -1057,8 +1097,8 @@ final class AppModel: ObservableObject {
 }
 
 #if os(iOS)
-private final class BackgroundSyncLease {
-    nonisolated(unsafe) static let shared = BackgroundSyncLease()
+@MainActor private final class BackgroundSyncLease {
+    static let shared = BackgroundSyncLease()
     private var id: UIBackgroundTaskIdentifier = .invalid
     var active: Bool { id != .invalid }
     func begin() {
@@ -1264,7 +1304,7 @@ private struct LibrarySessionView:View {
             if model.session == nil && !model.offlineAccess { LoginView(model:model) }
             else { LibraryView(model:model) }
         }
-        .tint(LibraryPalette.ink)
+        .tint(LibraryPalette.pine)
         .background(LibraryPalette.paper)
         .preferredColorScheme(model.colorScheme)
         .toolbarColorScheme(model.colorScheme == .dark ? .dark : model.colorScheme == .light ? .light : nil, for: .automatic)
@@ -1277,14 +1317,15 @@ private struct LibrarySessionView:View {
 struct LoginView: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        VStack(spacing: 18) {
-            Image("LibraryMark")
+        ScrollView {
+          VStack(spacing: 18) {
+            Image("BookHouse")
                 .resizable()
                 .scaledToFit()
-                .frame(maxWidth: 280)
+                .frame(width: 76, height: 76)
                 .accessibilityLabel("TokenLibrary")
-            Text("TokenLibrary").font(.largeTitle.bold())
-            Text("个人资料库，Mac 和 iPhone 用同一个账号").foregroundStyle(LibraryPalette.muted)
+            Text("家庭图书馆").font(.custom("Songti SC Bold", size: 32))
+            Text("在 Mac 和 iPhone 上接着读").foregroundStyle(LibraryPalette.muted)
             TextField("服务器地址，例如 https://library.example.com", text: $model.server)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled().disabled(model.connectionBusy)
@@ -1326,6 +1367,11 @@ struct LoginView: View {
         }
         .padding(24)
         .frame(maxWidth: 420)
+        .foregroundStyle(LibraryPalette.ink)
+        .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(LibraryPalette.paper)
     }
 }
 
@@ -1403,33 +1449,19 @@ struct LibraryView: View {
     @ObservedObject var model: AppModel
     @Environment(\.horizontalSizeClass) private var shelfWidth
     @State private var utilitySheet: UtilitySheet?
+    @State private var trashTarget: LibraryDocument?
     @State private var importPicker = LibraryImportPickerState()
-    @State private var shownFolders = 24
-    @State private var shownBooks = 48
-    @State private var openingNote: LibraryDocument?
-    @State private var openingBook: LibraryDocument?
-    @State private var folderFrames: [String: CGRect] = [:]
-    @State private var openGeneration = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var markdownFolder:URL?
     @State private var folderCandidates:[URL]=[]
     @State private var folderAccessing=false
     @State private var folderImportRequest: LibraryImportPickerState.Request?
-    private var unresolvedRows:[LibraryDocument] {
-        guard model.query.isEmpty,model.libraryInventory?.rootIDs.contains(model.currentFolder) == true else { return [] }
-        let shown=Set(model.visibleDocs().map(\.id))
-        return model.unresolvedDocuments.filter { !shown.contains($0.id) }
-    }
-    private var shelfFolders: [LibraryDocument] { model.visibleDocs().filter { $0.kind == .folder } }
-    private var shelfBooks: [LibraryDocument] { model.visibleDocs().filter { $0.kind != .folder } }
     private var openDocument: LibraryDocument? {
         guard let document = model.selected, document.kind != .folder else { return nil }
         return document
     }
-    private var shelfAnimation: Animation { .spring(response: 0.46, dampingFraction: 0.88) }
     private var libraryNoticeVisible: Bool {
-        !model.unresolvedDocuments.isEmpty
-            || (!model.query.isEmpty && model.searchCoverage != nil)
+        !model.unresolvedDocuments.isEmpty || model.libraryNotice != nil
+            || (!model.query.isEmpty && model.searchCoverage != nil && model.selectedId == nil)
             || model.localOperationError != nil
             || model.credentialNotice != nil
             || model.connectionError != nil
@@ -1439,154 +1471,49 @@ struct LibraryView: View {
       return VStack(spacing:0) {
         NavigationStack {
           ZStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 36) {
-                    if shelfCaptionVisible {
-                        shelfCaption
-                    }
-                    if !shelfFolders.isEmpty {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("文件夹").font(.caption).foregroundStyle(LibraryPalette.muted)
-                            LazyVGrid(columns: foldColumns, spacing: 28) {
-                                ForEach(shelfFolders.prefix(shownFolders), id: \.id) { foldedFolder($0) }
-                            }
-                            remainderButton(remaining: shelfFolders.count - min(shownFolders, shelfFolders.count), noun: "个文件夹") { shownFolders += 24 }
-                        }
-                    }
-                    if !shelfBooks.isEmpty {
-                        LazyVGrid(columns: bookColumns, spacing: 22) {
-                            ForEach(shelfBooks.prefix(shownBooks), id: \.id) { bookCard($0) }
-                        }
-                        remainderButton(remaining: shelfBooks.count - min(shownBooks, shelfBooks.count), noun: "本") { shownBooks += 48 }
-                    }
-                    if !unresolvedRows.isEmpty {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("待恢复位置").font(.caption).foregroundStyle(LibraryPalette.muted)
-                            LazyVGrid(columns: bookColumns, spacing: 22) {
-                                ForEach(unresolvedRows.prefix(shownBooks), id: \.id) { bookCard($0) }
-                            }
-                        }
-                    }
+            let document = openDocument
+            FamilyShelf(model: model, active: document == nil, add: {
+                Button("导入 PDF 或 Markdown") { beginImport(.files) }
+                Button("导入带附件的笔记") { beginImport(.markdownFolder) }
+                Divider()
+                Button("新建笔记") { model.newNote() }
+            }, tools: {
+                Button("整理藏书与书架") { model.catalogPresented = true }
+                Button("回收站") { utilitySheet = .trash }
+                Button("冲突与恢复草稿") { utilitySheet = .conflicts }
+                Button("设置") { utilitySheet = .settings }
+                Divider()
+                if model.session == nil { Button("登录并同步") { model.showConnection() } }
+                if model.isLocalWorkspace {
+                    if model.session != nil { Button("打开已同步的资料库") { model.showConnectedLibrary() } }
+                } else {
+                    Button("只看这台设备") { model.showLocalLibrary() }
                 }
-                .padding(shelfWidth == .compact ? 16 : 28)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .id(model.currentFolder)
-                .transition(.modifier(
-                    active: PaperFold(angle: 72, opacity: 0.15),
-                    identity: PaperFold(angle: 0, opacity: 1)
-                ))
-            }
-            .animation(shelfAnimation, value: model.currentFolder)
-            .onChange(of: model.currentFolder) { _, _ in shownFolders = 24; shownBooks = 48 }
-            .onChange(of: model.query) { _, _ in shownFolders = 24; shownBooks = 48 }
-            .overlay {
-                if model.visibleDocs().isEmpty && unresolvedRows.isEmpty {
-                    if model.syncing && !model.isLocalWorkspace {
-                        VStack(spacing: 12) {
-                            ProgressView()
-                            Text("正在同步目录…").font(.headline)
-                            Text("书会随着目录出现。PDF 和图片要等打开某一本再下载。")
-                                .font(.callout).foregroundStyle(LibraryPalette.muted).multilineTextAlignment(.center)
-                        }.padding(24)
-                    } else if model.searching { ProgressView("正在搜索…") }
-                    else {
-                        ContentUnavailableView {
-                            VStack(spacing: 14) {
-                                if model.query.isEmpty {
-                                    Image("LibraryMark").resizable().scaledToFit().frame(width: 220).accessibilityHidden(true)
-                                } else {
-                                    InkGlyph(name: "magnifyingglass").frame(width: 40, height: 40)
-                                }
-                                Text(model.query.isEmpty ? "这里还没有书" : "没有找到这本书").font(.title3.weight(.semibold))
-                            }
-                        } description: {
-                            Text(model.query.isEmpty ? "从「添加」新建笔记，或导入 Markdown 和 PDF。" : "试试其他标题或正文关键词。")
-                        }
-                    }
-                }
-            }
-            .searchable(text: $model.query, isPresented: $model.searchPresented, prompt: "在资料库中查找")
-            .navigationTitle(model.folderName)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .navigationBarBackButtonHidden(!model.isAtRoot)
-            .toolbar {
-                if !model.isAtRoot {
-                    ToolbarItem(placement: .automatic) {
-                        Button(action: model.goUp) {
-                            InkGlyph(name: "chevron.left")
-                                .frame(width: 16, height: 16)
-                                .accessibilityLabel("返回上一级")
-                        }
-                    }
-                }
-                ToolbarItemGroup(placement: .automatic) {
-                    Menu("添加") {
-                        Button("笔记") { model.newNote() }
-                        Button("文件夹") { model.newFolder() }
-                        Divider()
-                        Button("导入 Markdown 或 PDF") { beginImport(.files) }
-                        Button("导入带附件的笔记") { beginImport(.markdownFolder) }
-                    }
-                    Menu {
-                        Button("整理") { model.catalogPresented = true }
-                        Button("回收站") { utilitySheet = .trash }
-                        Button("冲突与恢复草稿") { utilitySheet = .conflicts }
-                        Button("设置") { utilitySheet = .settings }
-                        Divider()
-                        if model.session == nil {
-                            Button("登录并同步") { model.showConnection() }
-                        }
-                        if model.isLocalWorkspace {
-                            if model.session != nil { Button("打开已同步的资料库") { model.showConnectedLibrary() } }
-                        } else {
-                            Button("只看这台设备") { model.showLocalLibrary() }
-                        }
-                        if model.savedRoots.count > 1 {
-                            Menu("其他位置") {
-                                ForEach(model.savedRoots, id: \.self) { root in
-                                    Button(model.rootTitle(root)) {
-                                        model.currentFolder = root
-                                        model.folderName = model.rootTitle(root)
-                                        model.selectedId = nil
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        InkGlyph(name: "ellipsis.circle").frame(width: 22, height: 22)
-                    }
-                }
-            }
-            .scaleEffect(openDocument == nil ? 1 : 0.94)
-            .offset(x: openDocument == nil ? 0 : -36)
-            .opacity(openDocument == nil ? 1 : 0)
-            .allowsHitTesting(openDocument == nil)
-            .accessibilityHidden(openDocument != nil)
-            if let document = openDocument {
-              readingSurface(document)
-                .transition(.asymmetric(insertion: .pageOpen, removal: .pageClose))
-                .zIndex(1)
-            }
-            if let note = openingNote {
-              NoteOpenCover(title: note.name, origin: folderFrames[note.id] ?? .zero)
-                .zIndex(2)
-            }
-            if let book = openingBook {
-              BookOpenCover(title: book.name, kind: book.kind == .pdf ? "PDF" : "笔记")
-                .zIndex(2)
-            }
+            }, actions: docMenu)
+            .id(ObjectIdentifier(model.store))
+            .opacity(document == nil ? 1 : 0)
+            .allowsHitTesting(document == nil)
+            .accessibilityHidden(document != nil)
+            .disabled(document != nil)
+            if let document { readingSurface(document) }
           }
-          .coordinateSpace(name: "shelfSpace")
-          .onPreferenceChange(FolderFrameKey.self) { folderFrames = $0 }
+          #if os(iOS)
+          .toolbar(openDocument == nil ? .hidden : .visible, for: .navigationBar)
+          #endif
           .overlay(alignment: .top) { SyncRibbon(active: model.syncing && !model.isLocalWorkspace) }
-          .animation(shelfAnimation, value: openDocument?.id)
-          .animation(shelfAnimation, value: model.syncing)
           .background(LibraryPalette.paper)
         }
         if libraryNoticeVisible {
             VStack(alignment: .leading, spacing: 6) {
+                if let message = model.libraryNotice {
+                    HStack {
+                        Text(message)
+                        Spacer()
+                        Button { model.banner = "" } label: {
+                            Image(systemName: "xmark.circle")
+                        }.accessibilityLabel("关闭提示")
+                    }
+                }
                 if !model.unresolvedDocuments.isEmpty {
                     Text("\(model.unresolvedDocuments.count) 项旧资料的目录位置待恢复。可在根目录查看和导出，原内容和未提交操作已保留。")
                         .foregroundStyle(LibraryPalette.muted)
@@ -1678,6 +1605,12 @@ struct LibraryView: View {
             case .failure(let error): model.reportLocal("导出", error: error)
             }
         }
+        .alert("移入回收站？", isPresented: Binding(get: { trashTarget != nil }, set: { if !$0 { trashTarget = nil } }), presenting: trashTarget) { doc in
+            Button("取消", role: .cancel) {}
+            Button("移入回收站", role: .destructive) { model.delete(doc) }
+        } message: { doc in
+            Text("「\(doc.name)」将从资料库移入回收站，可在回收站恢复。")
+        }
         .alert("重命名", isPresented: Binding(
             get: { model.renameTarget != nil },
             set: { if !$0 { model.renameTarget = nil } }
@@ -1694,7 +1627,7 @@ struct LibraryView: View {
     }
 
     private func closeReading() {
-        withAnimation(shelfAnimation) { model.selectedId = nil }
+        model.selectedId = nil
     }
 
     @ViewBuilder
@@ -1709,8 +1642,13 @@ struct LibraryView: View {
                         Button("重试") { Task { await model.materializeOpenedDocument(document.id) } }
                             .buttonStyle(InkButtonStyle())
                     } else {
-                        ProgressView()
-                        Text("正在下载这一本…").font(.subheadline)
+                        if let progress = model.openProgress {
+                            ProgressView(value: progress).frame(maxWidth: 240)
+                            Text(progress == 1 ? "正在校验文件…" : "正在下载 · \(Int(progress * 100))%")
+                        } else {
+                            ProgressView()
+                            Text("正在下载这一本…").font(.subheadline)
+                        }
                     }
                 }
                 .padding(24)
@@ -1721,7 +1659,9 @@ struct LibraryView: View {
             }
         }
         .id(model.store.root.path + "/" + document.id)
-        .task(id: document.id) { await model.materializeOpenedDocument(document.id) }
+        .task(id: needsFile ? (document.pdfBlobId ?? document.id) : nil) {
+            if needsFile { await model.materializeOpenedDocument(document.id) }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LibraryPalette.paper)
         .toolbar {
@@ -1730,7 +1670,7 @@ struct LibraryView: View {
                     if shelfWidth == .compact {
                         InkGlyph(name: "chevron.left").frame(width: 18, height: 18)
                     } else {
-                        Label("资料库", ink: "chevron.left")
+                        Label("书架", systemImage: "chevron.left")
                     }
                 }
                 .accessibilityLabel("返回资料库")
@@ -1776,207 +1716,6 @@ struct LibraryView: View {
         folderAccessing=false;markdownFolder=nil;folderCandidates=[];folderImportRequest=nil
     }
 
-    /// The quiet “目录已同步 / 选择一本，进入阅读” line stays off the iPhone shelf.
-    private var shelfCaptionVisible: Bool {
-        #if os(iOS)
-        let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if model.searchTruncated || !query.isEmpty || model.isLocalWorkspace { return true }
-        return model.syncing || model.connectionError != nil || model.session == nil
-        #else
-        return true
-        #endif
-    }
-
-    private var shelfCaption: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            #if os(iOS)
-            if model.syncing || model.connectionError != nil || model.session == nil || model.isLocalWorkspace {
-                Text(model.syncStatusLine)
-            }
-            #else
-            Text(model.syncStatusLine)
-            #endif
-            if model.searchTruncated {
-                Text("只列出前 1000 本。换一个更具体的词，才能看到其余的。")
-            } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                #if os(iOS)
-                if model.isLocalWorkspace {
-                    Text("这些书只留在这台设备，不会同步。")
-                }
-                #else
-                Text(model.isLocalWorkspace ? "这些书只留在这台设备，不会同步。" : "选择一本，进入阅读。")
-                #endif
-            } else {
-                Text("搜索结果")
-            }
-        }
-        .font(.subheadline)
-        .foregroundStyle(LibraryPalette.muted)
-    }
-
-    @ViewBuilder
-    private func remainderButton(remaining: Int, noun: String, advance: @escaping () -> Void) -> some View {
-        if remaining > 0 {
-            Button("还有 \(remaining) \(noun)") { advance() }
-                .buttonStyle(InkButtonStyle())
-        }
-    }
-
-    private var foldColumns: [GridItem] {
-        let compact = shelfWidth == .compact
-        return [GridItem(.adaptive(minimum: compact ? 160 : 180, maximum: compact ? 400 : 240), spacing: compact ? 18 : 28)]
-    }
-    private var bookColumns: [GridItem] {
-        let compact = shelfWidth == .compact
-        return [GridItem(.adaptive(minimum: compact ? 148 : 140, maximum: compact ? 220 : 180), spacing: compact ? 14 : 22)]
-    }
-
-    private func foldedFolder(_ doc: LibraryDocument) -> some View {
-        Button {
-            openFolderAnimated(doc)
-        } label: {
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LibraryPalette.ink.opacity(0.08))
-                    .frame(height: 108)
-                    .offset(x: 10, y: 14)
-                VStack(spacing: 0) {
-                    Text(doc.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(folderTabColor(doc))
-                        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 12, style: .continuous))
-                        .overlay(alignment: .bottom) { Rectangle().fill(LibraryPalette.ink.opacity(0.22)).frame(height: 1) }
-                    ZStack(alignment: .bottomLeading) {
-                        UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 12, bottomTrailingRadius: 12, topTrailingRadius: 0, style: .continuous)
-                            .fill(LibraryPalette.paper)
-                            .overlay(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 12, bottomTrailingRadius: 12, topTrailingRadius: 0, style: .continuous).stroke(LibraryPalette.ink.opacity(0.16), lineWidth: 1))
-                        Text("展开")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(LibraryPalette.muted)
-                            .padding(12)
-                    }
-                    .frame(height: 78)
-                    .rotation3DEffect(.degrees(34), axis: (x: 1, y: 0, z: 0), anchor: .top, anchorZ: 0, perspective: 0.5)
-                    .shadow(color: LibraryPalette.ink.opacity(0.12), radius: 8, y: 10)
-                }
-                .background(alignment: .top) {
-                    UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 12, style: .continuous)
-                        .fill(LibraryPalette.paper)
-                        .frame(height: 42)
-                        .overlay(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 12, style: .continuous).stroke(LibraryPalette.ink.opacity(0.2), lineWidth: 1))
-                }
-            }
-            .frame(height: 132)
-            .padding(.bottom, 18)
-        }
-        .buttonStyle(.plain)
-        .opacity(openingNote?.id == doc.id ? 0 : 1)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: FolderFrameKey.self, value: [doc.id: proxy.frame(in: .named("shelfSpace"))])
-            }
-        }
-        .contextMenu { docMenu(doc) }
-        .dropDestination(for: String.self) { ids, _ in model.drop(ids, onto: doc) }
-        .accessibilityLabel(doc.name)
-        .accessibilityHint("展开这个文件夹")
-    }
-
-    private func bookAvailability(_ doc: LibraryDocument) -> String {
-        guard doc.kind == .pdf else { return "笔记" }
-        if let path = doc.pdfPath, FileManager.default.fileExists(atPath: path) { return "PDF" }
-        return "PDF · 未下载"
-    }
-
-    private func bookCard(_ doc: LibraryDocument) -> some View {
-        let excerpt = model.query.isEmpty ? nil : model.searchResults.first(where: { $0.objectId == doc.id })?.excerpt
-        return Button {
-            openBookAnimated(doc)
-        } label: {
-            HStack(spacing: 0) {
-                Rectangle().fill(shelfTint(doc.catalog.shelfColor) ?? LibraryPalette.ink).frame(width: 14)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(doc.name)
-                        .font(.system(.headline, design: .serif))
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(4)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    if let excerpt {
-                        Text(excerpt).font(.caption2).foregroundStyle(LibraryPalette.muted).lineLimit(2)
-                    }
-                    Text(bookAvailability(doc))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(LibraryPalette.muted)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: shelfWidth == .compact ? (excerpt == nil ? 168 : 196) : (excerpt == nil ? 188 : 210))
-            .background(LibraryPalette.paper)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(LibraryPalette.ink.opacity(0.22), lineWidth: 1))
-            .shadow(color: LibraryPalette.ink.opacity(0.16), radius: 7, x: 0, y: 5)
-        }
-        .buttonStyle(.plain)
-        .contextMenu { docMenu(doc) }
-        .draggable(doc.id)
-        .accessibilityIdentifier("move-document-" + doc.id)
-        .accessibilityLabel(doc.name)
-        .accessibilityHint(doc.kind == .pdf ? "打开这本 PDF" : "打开这本笔记")
-    }
-
-    private func openFolderAnimated(_ doc: LibraryDocument) {
-        guard !reduceMotion else {
-            withAnimation(shelfAnimation) { _ = model.openFolder(doc) }
-            return
-        }
-        openGeneration += 1
-        let generation = openGeneration
-        openingBook = nil
-        openingNote = doc
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(980))
-            guard generation == openGeneration else { return }
-            withAnimation(shelfAnimation) { _ = model.openFolder(doc) }
-            try? await Task.sleep(for: .milliseconds(160))
-            guard generation == openGeneration else { return }
-            openingNote = nil
-        }
-    }
-
-    private func openBookAnimated(_ doc: LibraryDocument) {
-        guard !reduceMotion else {
-            withAnimation(shelfAnimation) {
-                if !model.activateSelectedPDFSearchResult(doc.id) { model.selectLibraryRow(doc.id) }
-            }
-            return
-        }
-        openGeneration += 1
-        let generation = openGeneration
-        openingNote = nil
-        openingBook = doc
-        withAnimation(shelfAnimation) {
-            if !model.activateSelectedPDFSearchResult(doc.id) { model.selectLibraryRow(doc.id) }
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(680))
-            guard generation == openGeneration else { return }
-            openingBook = nil
-        }
-    }
-
-    private func folderTabColor(_ doc: LibraryDocument) -> Color {
-        guard let tint = shelfTint(doc.catalog.shelfColor) else { return LibraryPalette.ink.opacity(0.06) }
-        return tint.opacity(0.34)
-    }
-
     @ViewBuilder
     func docMenu(_ doc: LibraryDocument) -> some View {
         Button("重命名") { model.beginRename(doc) }
@@ -1990,7 +1729,7 @@ struct LibraryView: View {
         Button("移动到…") { model.moveTarget=doc }
         if doc.kind == .md { Button("导出 Markdown 与附件") { model.prepareExport(doc) } }
         if doc.kind == .pdf { Button("导出含批注 PDF") { model.prepareExport(doc) } }
-        Button("删除", role: .destructive) { model.delete(doc) }
+        Button("移入回收站…", role: .destructive) { trashTarget = doc }
     }
 }
 
@@ -2008,7 +1747,7 @@ private struct ShelfSwatch {
     ]
 }
 
-private func shelfTint(_ hex: String) -> Color? {
+func shelfTint(_ hex: String) -> Color? {
     let normalized = CatalogMetadata.normalizedShelfColor(hex)
     guard normalized.count == 7, let value = UInt32(normalized.dropFirst(), radix: 16) else { return nil }
     return Color(
@@ -2016,115 +1755,6 @@ private func shelfTint(_ hex: String) -> Color? {
         green: Double((value >> 8) & 0xff) / 255,
         blue: Double(value & 0xff) / 255
     )
-}
-
-private struct PageTurn: ViewModifier, @MainActor Animatable {
-    var amount: Double
-    var animatableData: Double {
-        get { amount }
-        set { amount = newValue }
-    }
-    func body(content: Content) -> some View {
-        content
-            .rotation3DEffect(.degrees(amount * 86), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
-            .opacity(1 - amount * 0.2)
-    }
-}
-
-private extension AnyTransition {
-    static var pageOpen: AnyTransition { .modifier(active: PageTurn(amount: 1), identity: PageTurn(amount: 0)) }
-    static var pageClose: AnyTransition { .modifier(active: PageTurn(amount: 1), identity: PageTurn(amount: 0)) }
-}
-
-private struct FolderFrameKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
-}
-
-private struct NoteOpenCover: View {
-    let title: String
-    let origin: CGRect
-    @State private var traveled = false
-    var body: some View {
-        GeometryReader { geo in
-            let width = traveled ? min(420, geo.size.width * 0.52) : max(origin.width, 1)
-            let flap: Double = traveled ? 0 : 34
-            VStack(spacing: 0) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LibraryPalette.ink)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(LibraryPalette.ink.opacity(0.06))
-                ZStack(alignment: .bottomLeading) {
-                    UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 12, bottomTrailingRadius: 12, topTrailingRadius: 0, style: .continuous)
-                        .fill(LibraryPalette.paper)
-                        .overlay(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 12, bottomTrailingRadius: 12, topTrailingRadius: 0, style: .continuous).stroke(LibraryPalette.ink.opacity(0.16), lineWidth: 1))
-                    Text("展开")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(LibraryPalette.muted)
-                        .padding(12)
-                        .opacity(traveled ? 0 : 1)
-                }
-                .frame(height: traveled ? 170 : 78)
-                .rotation3DEffect(.degrees(flap), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.5)
-            }
-            .background(alignment: .top) {
-                UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 12, style: .continuous)
-                    .fill(LibraryPalette.paper)
-                    .frame(height: 42)
-                    .overlay(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 12, style: .continuous).stroke(LibraryPalette.ink.opacity(0.2), lineWidth: 1))
-            }
-            .frame(width: width)
-            .shadow(color: LibraryPalette.ink.opacity(traveled ? 0.22 : 0.12), radius: traveled ? 18 : 8, y: traveled ? 14 : 10)
-            .position(x: traveled || origin == .zero ? geo.size.width / 2 : origin.midX,
-                      y: traveled || origin == .zero ? geo.size.height / 2 : origin.midY)
-        }
-        .background(LibraryPalette.ink.opacity(traveled ? 0.08 : 0).ignoresSafeArea())
-        .allowsHitTesting(true)
-        .onAppear {
-            withAnimation(.spring(response: 0.92, dampingFraction: 0.9)) { traveled = true }
-        }
-        .accessibilityLabel("正在打开 \(title)")
-    }
-}
-
-private struct BookOpenCover: View {
-    let title: String
-    let kind: String
-    @State private var turned = false
-    var body: some View {
-        ZStack {
-            LibraryPalette.ink.opacity(turned ? 0 : 0.08).ignoresSafeArea()
-            HStack(spacing: 0) {
-                Rectangle().fill(LibraryPalette.ink).frame(width: 16)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(title)
-                        .font(.system(.title2, design: .serif))
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(4)
-                    Spacer(minLength: 0)
-                    Text(kind).font(.caption.weight(.semibold)).foregroundStyle(LibraryPalette.muted)
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            .frame(width: 230, height: 320)
-            .background(LibraryPalette.paper)
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .shadow(color: LibraryPalette.ink.opacity(0.22), radius: 16, y: 10)
-            .rotation3DEffect(.degrees(turned ? -102 : 0), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.5)
-        }
-        .allowsHitTesting(true)
-        .onAppear {
-            withAnimation(.spring(response: 0.68, dampingFraction: 0.84)) { turned = true }
-        }
-        .accessibilityLabel("正在打开 \(title)")
-    }
 }
 
 private struct SyncRibbon: View {
@@ -2147,20 +1777,6 @@ private struct SyncRibbon: View {
         .allowsHitTesting(false)
         .accessibilityHidden(!active)
         .accessibilityLabel("正在同步")
-    }
-}
-
-private struct PaperFold: ViewModifier, @MainActor Animatable {
-    var angle: Double
-    var opacity: Double
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(angle, opacity) }
-        set { angle = newValue.first; opacity = newValue.second }
-    }
-    func body(content: Content) -> some View {
-        content
-            .rotation3DEffect(.degrees(angle), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.5)
-            .opacity(opacity)
     }
 }
 
@@ -2317,6 +1933,7 @@ struct PDFReaderView: View {
     @State private var fileHash: String?
     @State private var searchText = ""
     @State private var searchMatches: [PDFSelection] = []
+    @State private var pendingSearch = false
     @State private var originalTextIndex: PDFOriginalTextIndex?
     @State private var matchIndex = 0
     @State private var readingState = PDFReadingState()
@@ -2355,7 +1972,7 @@ struct PDFReaderView: View {
                     .sheet(isPresented:$annotationsPresented) { annotationsSheet }
                     .sheet(isPresented:$inspectorPresented) { inspectorSheet(document) }
                     .sheet(isPresented:$excerptPresented) { excerptSheet }
-                    .task(id:sourceIdentity) { loadPDF() }
+                    .task(id:sourceIdentity) { await loadPDF() }
                     .onChange(of:document.annotationsJSON) { _,_ in
                         if sourceIsCurrent,let pdfDoc { PDFExport.replaceManaged(in:pdfDoc,annotations:annotations,currentPDFBlobId:document.pdfBlobId) }
                     }
@@ -2389,7 +2006,18 @@ struct PDFReaderView: View {
         ViewThatFits(in:.horizontal) {
             HStack { pageControls;Spacer(minLength:16);pdfSearchControls }
             VStack(spacing:8) { pageControls;pdfSearchControls }
-        }.padding(10)
+        }
+        .padding(10)
+        .background(LibraryPalette.panel)
+        .overlay(alignment: .bottomLeading) {
+            if totalPages > 0 {
+                GeometryReader { geometry in
+                    Capsule().fill(LibraryPalette.pine)
+                        .frame(width: geometry.size.width * min(1, CGFloat(pageNumber) / CGFloat(totalPages)))
+                }
+                .frame(height: 2).accessibilityHidden(true)
+            }
+        }
     }
     private var pageControls:some View {
         HStack {
@@ -2500,21 +2128,25 @@ struct PDFReaderView: View {
             }
         }.frame(minWidth:320,minHeight:440)
     }
-    func loadPDF() {
+    func loadPDF() async {
         guard model.selectedId == documentId,store === model.store else { return }
         handle.view?.clearSelection();searchMatches=[];matchIndex=0
-        pdfDoc=nil;originalTextIndex=nil;fileHash=nil;loadedSourceID="";hint="";pageInputError=nil
+        pendingSearch=false;pdfDoc=nil;originalTextIndex=nil;fileHash=nil;loadedSourceID="";hint="";pageInputError=nil
         guard let document,let path=document.pdfPath,let pdf=PDFDocument(url:URL(fileURLWithPath:path)),!pdf.isLocked,pdf.pageCount>0 else {
             readingState=PDFReadingState();hint="这一本的文件还不在手机上。返回资料库后再打开一次。";return
         }
-        originalTextIndex=PDFOriginalTextIndex(document:pdf)
-        fileHash=try? DocumentStore.catalogFileHash(URL(fileURLWithPath:path))
+        let identity = sourceIdentity
+        let hash = await Task.detached(priority: .userInitiated) {
+            try? DocumentStore.catalogFileHash(URL(fileURLWithPath: path))
+        }.value
+        guard !Task.isCancelled, identity == sourceIdentity, store === model.store, model.selectedId == documentId else { return }
+        fileHash = hash
         let source=PDFReadingSource(identity:sourceIdentity,fileHash:fileHash,pageCount:pdf.pageCount)
         let navigation=model.pdfNavigationRequest
         initialPage=readingState.load(source:source,positions:document.catalog.readingPositions,deviceID:model.deviceId,navigation:navigation)
         if let navigation { model.consumePDFNavigation(navigation) }
         pageNumber=initialPage+1;pageInput=String(pageNumber)
-        PDFExport.replaceManaged(in:pdf,annotations:annotations,currentPDFBlobId:document.pdfBlobId)
+        PDFExport.apply(to:pdf,annotations:annotations,currentPDFBlobId:document.pdfBlobId)
         loadedSourceID=sourceIdentity;pdfDoc=pdf
         var messages:[String]=[]
         if fileHash == nil { messages.append("无法核对 PDF 文件版本，未恢复或记录阅读位置。请重新打开后重试。") }
@@ -2522,10 +2154,25 @@ struct PDFReaderView: View {
         else if !document.catalog.readingPositions.isEmpty,!document.catalog.readingPositions.contains(where:{$0.fileHash == fileHash}) {
             messages.append("已有阅读位置的文件版本无法匹配，未自动恢复旧页码。")
         }
-        if originalTextIndex?.hasText != true {
-            messages.append("这份 PDF 没有文字层，可以阅读和添加文字备注；全文查找与文字高亮需要可选文字。")
-        }
         hint=messages.joined(separator:"\n")
+        // Render the verified document immediately. PDFKit objects owned by the
+        // view never cross actor boundaries, even during cancellation.
+        let work = Task.detached(priority: .utility) { [store] in
+            try store.readerPages(for: document)
+        }
+        do {
+            let pages = try await withTaskCancellationHandler { try await work.value }
+                onCancel: { work.cancel() }
+            guard !Task.isCancelled, sourceIsCurrent, pdfDoc === pdf, pages.count == pdf.pageCount else { return }
+            let index = PDFOriginalTextIndex(pages: pages)
+            originalTextIndex = index
+            if hint.hasPrefix("正在准备文字") { hint = "" }
+            if !index.hasText && hint.isEmpty { hint = "这份 PDF 没有文字层，可以阅读和添加文字备注。" }
+            if pendingSearch { pendingSearch = false; findText() }
+        } catch {
+            guard !Task.isCancelled, sourceIsCurrent, pdfDoc === pdf else { return }
+            hint = "文字索引暂不可用，仍可阅读和添加备注。"
+        }
     }
     func installedPDF(_ installed:PDFDocument) {
         guard installed === pdfDoc,sourceIsCurrent,store === model.store,let source=readingState.source else { return }
@@ -2563,6 +2210,7 @@ struct PDFReaderView: View {
         if let event=readingState.visit(index,source:source) { model.savePDFReadingPosition(event,documentID:documentId,store:store) }
     }
     func addHighlight() {
+        guard originalTextIndex != nil else { hint="正在准备文字，请稍后高亮。";return }
         guard sourceIsCurrent,let view=handle.view,let document else { hint="原文件已变化，请等待页面重新载入。";return }
         guard selectedPagesHaveOriginalText else { hint="当前选区没有原文件文字层，请使用文字备注。";return }
         let records=PDFAnnotator.highlight(in:view).map { item in var value=item;value.pdfBlobId=document.pdfBlobId;return value }
@@ -2579,6 +2227,7 @@ struct PDFReaderView: View {
     }
     func findText() {
         guard let pdfDoc,!searchText.isEmpty else { return }
+        guard originalTextIndex != nil else { pendingSearch=true;hint="正在准备文字，完成后会自动查找。";return }
         handle.view?.clearSelection()
         searchMatches=originalTextIndex?.selections(in:pdfDoc,query:searchText) ?? [];matchIndex=0
         if searchMatches.isEmpty { hint="没有找到匹配文字。扫描页没有可检索文字层。" }
@@ -2594,6 +2243,7 @@ struct PDFReaderView: View {
         }
     }
     func beginExcerpt() {
+        guard originalTextIndex != nil else { hint="正在准备文字，请稍后摘录。";return }
         guard selectedPagesHaveOriginalText else { hint="当前选区没有原文件文字层，可以通过资料详情手动记录摘录与思考。";return }
         excerptQuote=handle.view?.currentSelection?.string?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
         guard !excerptQuote.isEmpty else { hint="请先选中一段原文，再摘录到笔记。";return }

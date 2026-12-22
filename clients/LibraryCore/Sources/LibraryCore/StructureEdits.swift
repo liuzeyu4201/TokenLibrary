@@ -23,11 +23,15 @@ extension DocumentStore {
     /// transaction as insertion, so a stale UI cannot create an orphan or replace
     /// a document that arrived through synchronization in the meantime.
     @discardableResult
-    public func createDocument(_ document: LibraryDocument, deduplicateName: Bool = true) throws -> LibraryDocument {
-        try db.write { db in try createDocument(document, deduplicateName: deduplicateName, db: db) }
+    public func createDocument(_ document: LibraryDocument, deduplicateName: Bool = true,
+                               deferPDFText: Bool = false) throws -> LibraryDocument {
+        try db.write { db in
+            try createDocument(document, deduplicateName: deduplicateName, deferPDFText: deferPDFText, db: db)
+        }
     }
 
-    func createDocument(_ document: LibraryDocument, deduplicateName: Bool, db: Database) throws -> LibraryDocument {
+    func createDocument(_ document: LibraryDocument, deduplicateName: Bool, deferPDFText: Bool = false,
+                        db: Database) throws -> LibraryDocument {
             let exists = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM working_documents WHERE id=? UNION ALL SELECT 1 FROM remote_tombstones WHERE id=? UNION ALL SELECT 1 FROM remote_documents WHERE id=? UNION ALL SELECT 1 FROM pending_operations WHERE object_id=?)", arguments: [document.id, document.id, document.id, document.id]) ?? false
             guard !document.id.isEmpty, !exists
             else { throw StructureEditError.duplicateID }
@@ -60,7 +64,15 @@ extension DocumentStore {
                 result.name = FileNames.availableName(result.name, kind: result.kind, takenKeys: names)
             }
             result.revision = 0; result.localGeneration = 0; result.state = "active"; result.purgeAt = nil; result.status = .pending
-            _ = try saveDocument(result, enqueue: true, expectedGeneration: nil, db: db)
+            let metadataOnly = deferPDFText && result.kind == .pdf
+            _ = try saveDocument(result, enqueue: true, expectedGeneration: nil, db: db, index: !metadataOnly)
+            if metadataOnly {
+                // The importer immediately opens the reader, which prepares page text.
+                // Keep the title and author searchable from the moment the import commits.
+                var entry = result
+                entry.pdfPath = nil
+                try reindex(entry, db: db)
+            }
             return try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [result.id]).map(mapDoc) ?? result
     }
 

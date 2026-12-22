@@ -4,8 +4,12 @@ extension SyncClient {
     public func uploadAttachment(_ asset: LibraryAsset, store: DocumentStore) async throws {
         guard asset.size <= 50_000_000 else { throw TransferError.tooLarge }
         if try store.transfer(blobId: asset.blobId)?.state == "complete" { return }
-        let data = try Data(contentsOf: store.resolveAttachment(path: asset.path))
-        try BlobIntegrity.verify(data, hash: asset.sha256)
+        let url = try store.resolveAttachment(path: asset.path)
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard try file.seekToEnd() == asset.size, try DocumentStore.catalogFileHash(url) == asset.sha256 else {
+            throw TransferError.hashMismatch
+        }
         var uploadId = try store.transfer(blobId: asset.blobId)?.uploadId
         var chunkSize = 1_048_576
         if uploadId == nil {
@@ -25,11 +29,17 @@ extension SyncClient {
         let progress = try await requestJSON(path: "/api/v1/uploads/\(uploadId)")
         if progress["state"]?.string == "complete" { try store.updateTransfer(asset, uploadId: uploadId, state: "complete"); return }
         let completed = Set(progress["chunks"]?.array?.compactMap { $0.int64.map(Int.init) } ?? [])
-        let count = max(1, (data.count + chunkSize - 1) / chunkSize)
+        if let size = progress["chunkSize"]?.int64 {
+            guard size > 0, size <= 1_048_576 else { throw SyncFailure.invalidResponse }
+            chunkSize = Int(size)
+        }
+        let count = max(1, (Int(asset.size) + chunkSize - 1) / chunkSize)
         for index in 0..<count where !completed.contains(index) {
             try Task.checkCancellation()
-            let start = index * chunkSize, end = min(data.count, start + chunkSize)
-            let chunk = data.subdata(in: start..<end)
+            let start = index * chunkSize, end = min(Int(asset.size), start + chunkSize)
+            try file.seek(toOffset: UInt64(start))
+            let chunk = try file.read(upToCount: end - start) ?? Data()
+            guard chunk.count == end - start else { throw TransferError.hashMismatch }
             var req = try request(path: "/api/v1/uploads/\(uploadId)/chunks/\(index)", method: "PUT", auth: true)
             req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             req.setValue(BlobIntegrity.sha256(chunk), forHTTPHeaderField: "X-Chunk-SHA256")
@@ -44,14 +54,14 @@ extension SyncClient {
     /// Fetches only the opened document's file. Catalog sync does not call this when
     /// `downloadsBodies` is false. Returns whether any bytes were written.
     @discardableResult
-    public func downloadOpenedDocument(_ document: LibraryDocument, store: DocumentStore) async throws -> Bool {
+    public func downloadOpenedDocument(_ document: LibraryDocument, store: DocumentStore, progress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> Bool {
         var fetched = false
         if document.kind == .pdf, let blob = document.pdfBlobId {
             let ready = document.pdfPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
             if !ready {
-                let asset = try await downloadBlob(id: blob, path: "media/\(blob).pdf", expectedHash: nil, expectedSize: nil, mime: "application/pdf", store: store)
+                let asset = try await downloadBlob(id: blob, path: "media/\(blob).pdf", expectedHash: nil, expectedSize: nil, mime: "application/pdf", store: store, progress: progress)
                 let url = try store.resolveAttachment(path: asset.path)
-                try store.rememberLocalPDFPath(id: document.id, path: url.path)
+                try store.rememberLocalPDFPath(id: document.id, path: url.path, expectedBlobID: blob)
                 fetched = true
             }
         }
@@ -68,6 +78,21 @@ extension SyncClient {
         return fetched
     }
 
+    // Keep the snapshot transaction and cursor ordering intact. Only independent
+    // immutable file transfers run concurrently, with at most three in flight.
+    func downloadAttachments(for snapshots: [DocumentSnapshot], store: DocumentStore) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var running = 0
+            for snapshot in snapshots {
+                guard snapshot["pdfBlobId"]?.string != nil || snapshot["assets"]?.array?.isEmpty == false else { continue }
+                try Task.checkCancellation()
+                if running == 3 { _ = try await group.next() } else { running += 1 }
+                group.addTask { try await self.downloadAttachments(snapshot: snapshot, store: store) }
+            }
+            try await group.waitForAll()
+        }
+    }
+
     func downloadAttachments(snapshot: DocumentSnapshot, store: DocumentStore) async throws {
         if let blobId = snapshot["pdfBlobId"]?.string {
             _ = try await downloadBlob(id: blobId, path: "media/\(blobId).pdf", expectedHash: nil, expectedSize: nil, mime: "application/pdf", store: store)
@@ -77,27 +102,6 @@ extension SyncClient {
                   let path = asset["path"]?.string else { throw SyncFailure.invalidResponse }
             _ = try await downloadBlob(id: id, path: path, expectedHash: asset["sha256"]?.string, expectedSize: asset["size"]?.int64, mime: asset["mime"]?.string ?? DocumentStore.mime(for: path), store: store)
         }
-    }
-
-    @discardableResult
-    public func downloadBlob(id: String, path: String, expectedHash: String?, expectedSize: Int64?, mime: String, store: DocumentStore) async throws -> LibraryAsset {
-        guard UUID(uuidString: id) != nil, path.hasPrefix("media/") else { throw TransferError.invalidPath }
-        _ = try store.resolveAttachment(path: path)
-        if let saved = try store.transfer(blobId: id), saved.state == "complete",
-           expectedHash == nil || expectedHash == saved.asset.sha256,
-           let data = try? Data(contentsOf: store.resolveAttachment(path: saved.asset.path)),
-           BlobIntegrity.sha256(data) == saved.asset.sha256, expectedSize == nil || expectedSize == Int64(data.count) { return saved.asset }
-        let req = try request(path: "/api/v1/blobs/\(id)", method: "GET", auth: true)
-        let (data, response) = try await perform(req, retry: true)
-        guard data.count <= 50_000_000 else { throw TransferError.tooLarge }
-        let headerHash = response.value(forHTTPHeaderField: "X-Content-SHA256") ?? response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        guard let hash = expectedHash ?? headerHash else { throw TransferError.hashMismatch }
-        try BlobIntegrity.verify(data, hash: hash)
-        if let headerHash { try BlobIntegrity.verify(data, hash: headerHash) }
-        if let expectedSize, expectedSize != Int64(data.count) { throw TransferError.hashMismatch }
-        let asset = LibraryAsset(blobId: id, path: path, sha256: hash, size: Int64(data.count), mime: mime)
-        try store.installAttachment(data: data, asset: asset)
-        return asset
     }
 
     func prepareAttachments(objectId: String, store: DocumentStore) async throws {

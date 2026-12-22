@@ -137,10 +137,10 @@ struct PDFReadingState {
     }
 }
 
-/// Capture before assigning the document to PDFView. PDFKit can add Live Text
-/// on demand; those transient OCR results are outside the library's text index.
+/// Use original page strings captured independently of PDFView and Live Text.
 struct PDFOriginalTextIndex {
     let pages: [String]
+    init(pages: [String]) { self.pages = pages }
     init(document: PDFDocument) {
         pages = (0..<document.pageCount).map { document.page(at: $0)?.string ?? "" }
     }

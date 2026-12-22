@@ -16,7 +16,8 @@ public enum DeviceIdentity {
 
     public static var name: String {
         #if os(iOS)
-        let raw = UIDevice.current.name
+        // Background sync also creates clients away from the main actor.
+        let raw = Thread.isMainThread ? MainActor.assumeIsolated { UIDevice.current.name } : "iPhone"
         #elseif os(macOS)
         let raw = Host.current().localizedName ?? "Mac"
         #else

@@ -110,6 +110,16 @@ public enum PDFExport {
     }
 
     public static func apply(to doc: PDFDocument, annotations: [PDFTextAnnotation], currentPDFBlobId: String? = nil) {
+        guard !annotations.isEmpty else { return }
+        var overlays = [String: [(Int, PDFPage, PDFAnnotation)]]()
+        // Scan once, even if a book has hundreds of highlights.
+        for index in 0..<doc.pageCount {
+            guard let page = doc.page(at: index) else { continue }
+            for old in page.annotations {
+                guard let key = old.value(forAnnotationKey: identityKey) as? String, key.hasPrefix(identityPrefix) else { continue }
+                overlays[key, default: []].append((index, page, old))
+            }
+        }
         for a in annotations {
             let identity = identityPrefix + a.id
             let valid = !a.needsPlacementReview(for: currentPDFBlobId)
@@ -119,13 +129,10 @@ public enum PDFExport {
             var existing: PDFAnnotation?
             // Keep the same managed object across SwiftUI updates. Removing and
             // readding every overlay can leave stale PDFView accessibility views.
-            for index in 0..<doc.pageCount {
-                guard let oldPage = doc.page(at: index) else { continue }
-                for old in oldPage.annotations where old.value(forAnnotationKey: identityKey) as? String == identity {
-                    let compatible = a.type == "highlight" ? old is ManagedHighlightAnnotation : old is PortableFreeTextAnnotation
-                    if valid && index == a.pageIndex && compatible && existing == nil { existing = old }
-                    else { oldPage.removeAnnotation(old) }
-                }
+            for (index, oldPage, old) in overlays.removeValue(forKey: identity) ?? [] {
+                let compatible = a.type == "highlight" ? old is ManagedHighlightAnnotation : old is PortableFreeTextAnnotation
+                if valid && index == a.pageIndex && compatible && existing == nil { existing = old }
+                else { oldPage.removeAnnotation(old) }
             }
             guard valid,
                   [a.x, a.y, a.width, a.height].allSatisfy({ $0.isFinite }),
@@ -156,6 +163,7 @@ public enum PDFExport {
                 ann.border = border
             }
             if existing == nil { page.addAnnotation(ann) }
+            overlays[identity] = [(a.pageIndex, page, ann)]
         }
     }
 

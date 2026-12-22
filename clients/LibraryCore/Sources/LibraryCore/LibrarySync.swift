@@ -88,7 +88,7 @@ extension SyncClient {
             page = try await requestJSON(path: "/api/v1/sync/snapshots/\(id)", query: ["after": cursor, "limit": "100"])
         }
         if downloadsBodies {
-            for snapshot in snapshots { try await downloadAttachments(snapshot: snapshot, store: store) }
+            try await downloadAttachments(for: snapshots, store: store)
             try store.applyRemoteBatch(snapshots, deletedIds: [], cursor: atSeq, epoch: epoch, fullSnapshot: true)
             return snapshots.count
         }
@@ -116,7 +116,7 @@ extension SyncClient {
             }
             guard last == next, !hasMore || next > cursor else { throw SyncFailure.invalidResponse }
             if downloadsBodies {
-                for snapshot in snapshots { try await downloadAttachments(snapshot: snapshot, store: store) }
+                try await downloadAttachments(for: snapshots, store: store)
             }
             try store.applyRemoteBatch(snapshots, deletedIds: deleted, cursor: next, epoch: epoch)
             if !downloadsBodies { onLibraryPage?() }

@@ -6,9 +6,9 @@ import OSLog
 @main
 struct TokenLibraryApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    static let refreshID = "app.tokenlibrary.sync"
-    static let processingID = "app.tokenlibrary.sync.processing"
-    private static let logger = Logger(subsystem:"app.tokenlibrary",category:"background-sync")
+    nonisolated static let refreshID = "app.tokenlibrary.sync"
+    nonisolated static let processingID = "app.tokenlibrary.sync.processing"
+    private nonisolated static let logger = Logger(subsystem:"app.tokenlibrary",category:"background-sync")
     init() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.processingID, using: nil) { task in
             let processing = task as! BGProcessingTask

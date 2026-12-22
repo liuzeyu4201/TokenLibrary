@@ -104,6 +104,10 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
     public var archived = false
     public var archivedAt: Date?
     public var readingStatus: CatalogReadingStatus = .toRead
+    // Existing books default to toRead. Only an explicit choice belongs on the wish list.
+    public var wantToRead: Bool?
+    public var recommendation: String?
+    public var recommendedAt: Date?
     public var readingPositions: [CatalogReadingPosition] = []
     public var sourceIDs: [String] = []
     public var relatedIDs: [String] = []
@@ -121,6 +125,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, category, title, authors, year, isbn, doi, publication, sourceURL, abstract
         case topicIDs, tags, shelfColor, inbox, archived, archivedAt, readingStatus, readingPositions
+        case wantToRead, recommendation, recommendedAt
         case sourceIDs, relatedIDs, excerpts, originalFilename, originalFileHash, importedAt
     }
 
@@ -143,6 +148,9 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
         archived = (try? c.decode(Bool.self, forKey: .archived)) ?? false
         archivedAt = try? c.decode(Date.self, forKey: .archivedAt)
         readingStatus = (try? c.decode(CatalogReadingStatus.self, forKey: .readingStatus)) ?? .toRead
+        wantToRead = try? c.decode(Bool.self, forKey: .wantToRead)
+        recommendation = try? c.decode(String.self, forKey: .recommendation)
+        recommendedAt = try? c.decode(Date.self, forKey: .recommendedAt)
         readingPositions = (try? c.decode([CatalogReadingPosition].self, forKey: .readingPositions)) ?? []
         sourceIDs = (try? c.decode([String].self, forKey: .sourceIDs)) ?? []
         relatedIDs = (try? c.decode([String].self, forKey: .relatedIDs)) ?? []
@@ -186,7 +194,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
                 }
             }
         }
-        let optional = ["year", "archivedAt", "originalFileHash", "importedAt"]
+        let optional = ["year", "archivedAt", "originalFileHash", "importedAt", "wantToRead", "recommendation", "recommendedAt"]
         for key in optional { fields.removeValue(forKey: key) }
         fields.merge(known) { _, new in new }
         return String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
@@ -607,7 +615,7 @@ public extension DocumentStore {
                    previous.pageIndex == pageIndex, previous.totalPages == totalPages, previous.fileHash == fileHash { return }
                 m.readingPositions.removeAll { $0.deviceID == deviceID }
                 m.readingPositions.append(CatalogReadingPosition(deviceID: deviceID, pageIndex: pageIndex, totalPages: totalPages, fileHash: fileHash))
-                if m.readingStatus == .toRead { m.readingStatus = .reading }
+                if m.readingStatus == .toRead { m.readingStatus = .reading; m.wantToRead = nil }
             }
         }
     }
@@ -783,7 +791,9 @@ public extension DocumentStore {
         }
         guard m != before else { return doc }
         doc.metadataJSON = try m.jsonChanges(from: before, preserving: doc.metadataJSON)
-        _ = try saveDocument(doc, enqueue: true, expectedGeneration: nil, db: db)
+        // Page turns can arrive while the first text extraction is still in progress.
+        // A non-searchable catalog change must not start a second synchronous extraction.
+        _ = try saveDocument(doc, enqueue: true, expectedGeneration: nil, db: db, index: before.searchText != m.searchText)
         guard let saved = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) else { throw CatalogError.notFound }
         return mapDoc(saved)
     }

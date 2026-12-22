@@ -8,9 +8,13 @@ import AppKit
 /// One paper-and-ink palette for iPhone and Mac. Night uses the same hues on a dark sheet
 /// so secondary text stays readable instead of turning into system gray on the wrong background.
 enum LibraryPalette {
-    static let ink = adaptive(light: (0x3F, 0x1A, 0x28), dark: (0xF6, 0xEE, 0xE8))
-    static let muted = adaptive(light: (0x5C, 0x32, 0x3E), dark: (0xCD, 0xB8, 0xBE))
-    static let paper = adaptive(light: (0xE8, 0xDF, 0xCC), dark: (0x24, 0x1C, 0x20))
+    static let ink = adaptive(light: (0x24, 0x2D, 0x2A), dark: (0xF2, 0xF1, 0xE9))
+    static let muted = adaptive(light: (0x67, 0x6F, 0x66), dark: (0xB0, 0xBE, 0xB4))
+    static let paper = adaptive(light: (0xFB, 0xFA, 0xF6), dark: (0x16, 0x20, 0x1E))
+    static let panel = adaptive(light: (0xF1, 0xF1, 0xE9), dark: (0x20, 0x2D, 0x28))
+    static let pine = adaptive(light: (0x21, 0x56, 0x49), dark: (0xA3, 0xD5, 0xBC))
+    static let selected = adaptive(light: (0xDF, 0xE8, 0xDC), dark: (0x31, 0x4B, 0x42))
+    static let evergreen = Color(red: 0.13, green: 0.34, blue: 0.286)
 
     private static func adaptive(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
         #if canImport(UIKit)
@@ -60,7 +64,7 @@ struct InkButtonStyle: ButtonStyle {
             .padding(.horizontal, 14)
             .frame(minHeight: 32)
             .foregroundStyle(prominent ? LibraryPalette.paper : LibraryPalette.ink)
-            .background(prominent ? LibraryPalette.ink : LibraryPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(prominent ? LibraryPalette.pine : LibraryPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(LibraryPalette.ink.opacity(prominent ? 0 : 0.28), lineWidth: 1)
