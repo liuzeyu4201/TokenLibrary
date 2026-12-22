@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"tokenlibrary/internal/store"
@@ -362,6 +363,13 @@ func runPG(ctx context.Context, tool, databaseURL string, args ...string) error 
 	}
 	return nil
 }
+var backupCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 256*1024)
+		return &buf
+	},
+}
+
 func inspectFile(ctx context.Context, path, relative string) (BackupFile, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -376,7 +384,9 @@ func inspectFile(ctx context.Context, path, relative string) (BackupFile, error)
 	}
 	defer file.Close()
 	hash := sha256.New()
-	size, err := io.Copy(hash, &contextReader{ctx: ctx, reader: file})
+	bufPtr := backupCopyBufPool.Get().(*[]byte)
+	size, err := io.CopyBuffer(hash, &contextReader{ctx: ctx, reader: file}, *bufPtr)
+	backupCopyBufPool.Put(bufPtr)
 	if err != nil {
 		return BackupFile{}, err
 	}
@@ -415,7 +425,9 @@ func copyChecked(ctx context.Context, src, dst, relative string) (BackupFile, er
 		return BackupFile{}, err
 	}
 	hash := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(out, hash), &contextReader{ctx: ctx, reader: in})
+	bufPtr := backupCopyBufPool.Get().(*[]byte)
+	n, copyErr := io.CopyBuffer(io.MultiWriter(out, hash), &contextReader{ctx: ctx, reader: in}, *bufPtr)
+	backupCopyBufPool.Put(bufPtr)
 	syncErr := out.Sync()
 	closeErr := out.Close()
 	if err = errors.Join(copyErr, syncErr, closeErr); err != nil {

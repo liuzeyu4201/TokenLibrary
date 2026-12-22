@@ -15,7 +15,7 @@ from urllib.request import urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
-ENV_KEYS = set("DEPLOYMENT PUBLIC_BASE_URL DATA_ROOT BACKUP_ROOT ADMIN_USERNAME ADMIN_PASSWORD_HASH UPLOAD_TOKEN_HASH UPLOAD_TOKEN_ENABLED POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DATA_ROOT ACME_EMAIL ACME_CA APP_UID APP_GID BACKUP_TIME BACKUP_TIMEZONE BACKUP_TIMEOUT LOG_LEVEL TOKENLIBRARY_TEST_HOOKS CREDENTIAL_GENERATION".split())
+ENV_KEYS = set("DEPLOYMENT PUBLIC_BASE_URL DATA_ROOT BACKUP_ROOT ADMIN_USERNAME ADMIN_PASSWORD_HASH UPLOAD_TOKEN_HASH UPLOAD_TOKEN_ENABLED POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DATA_ROOT ACME_EMAIL ACME_CA APP_UID APP_GID BACKUP_ENABLED BACKUP_TIME BACKUP_TIMEZONE BACKUP_TIMEOUT RETENTION_INTERVAL DB_MAX_CONNS GOMEMLIMIT LOG_LEVEL TOKENLIBRARY_TEST_HOOKS CREDENTIAL_GENERATION".split())
 
 def read_settings(path: Path) -> dict[str, str]:
     result: dict[str, str] = {}
@@ -84,6 +84,10 @@ def validate(settings: dict[str, str], root: Path = ROOT) -> tuple[Path, Path, s
             raise ValueError("test-only administrative endpoints must be disabled on a server")
     elif public.scheme not in ("http", "https"):
         raise ValueError("PUBLIC_BASE_URL must use http or https")
+    if settings.get("BACKUP_ENABLED", "true") not in ("true", "false"):
+        raise ValueError("BACKUP_ENABLED must be true or false")
+    if settings.get("DB_MAX_CONNS") and (not settings["DB_MAX_CONNS"].isdigit() or int(settings["DB_MAX_CONNS"]) < 2):
+        raise ValueError("DB_MAX_CONNS must be an integer >= 2")
     clock = settings.get("BACKUP_TIME", "03:00")
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clock):
         raise ValueError("BACKUP_TIME must be HH:MM")

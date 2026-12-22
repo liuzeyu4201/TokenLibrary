@@ -42,13 +42,35 @@ func ThreeWayScalar(base, local, remote any) (any, bool) {
 }
 
 func equalJSON(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	switch va := a.(type) {
+	case string:
+		vb, ok := b.(string)
+		return ok && va == vb
+	case bool:
+		vb, ok := b.(bool)
+		return ok && va == vb
+	case int:
+		if vb, ok := b.(int); ok {
+			return va == vb
+		}
+	case int64:
+		if vb, ok := b.(int64); ok {
+			return va == vb
+		}
+	}
 	ab, _ := canon.Encode(a)
 	bb, _ := canon.Encode(b)
 	return bytes.Equal(ab, bb)
 }
 
-var fenced = regexp.MustCompile("(?s)```[ \t]*([a-zA-Z0-9_-]+)[ \t]*\n.*?```")
-var mathBlock = regexp.MustCompile("(?s)\\$\\$.*?\\$\\$")
+var (
+	fenced       = regexp.MustCompile("(?s)```[ \t]*([a-zA-Z0-9_-]+)[ \t]*\n.*?```")
+	mathBlock    = regexp.MustCompile("(?s)\\$\\$.*?\\$\\$")
+	multiNewline = regexp.MustCompile(`\n{2,}`)
+)
 
 func ProtectBlocks(src string) (string, []string) {
 	var blocks []string
@@ -124,7 +146,7 @@ func splitParas(s string) []string {
 	if s == "" {
 		return nil
 	}
-	parts := regexp.MustCompile(`\n{2,}`).Split(s, -1)
+	parts := multiNewline.Split(s, -1)
 	var out []string
 	for _, p := range parts {
 		p = strings.TrimSpace(p)

@@ -46,5 +46,20 @@ func (s *Store) ensureFeatures(ctx context.Context) error {
 	`); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(ctx, `
+		CREATE INDEX IF NOT EXISTS blob_refs_owner_kind_id ON blob_refs(owner_kind, owner_id);
+		CREATE INDEX IF NOT EXISTS blob_refs_owner_id ON blob_refs(owner_id);
+		CREATE INDEX IF NOT EXISTS tombstones_library_purge_seq ON tombstones(library_id, purge_seq);
+		CREATE INDEX IF NOT EXISTS documents_pdf_blob ON documents(pdf_blob_id) WHERE pdf_blob_id IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS annotations_pdf_blob ON annotations(pdf_blob_id) WHERE pdf_blob_id IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS uploads_blob ON uploads(blob_id);
+		CREATE INDEX IF NOT EXISTS blobs_gc ON blobs(library_id, unreferenced_at) WHERE unreferenced_at IS NOT NULL OR state='deleting';
+		CREATE INDEX IF NOT EXISTS operations_object ON operations(object_id) WHERE object_id IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS revisions_object ON revisions(object_id);
+		CREATE INDEX IF NOT EXISTS sync_snapshot_items_item ON sync_snapshot_items(item_id);
+		INSERT INTO app_migrations(version) VALUES ('v4-performance-indexes') ON CONFLICT DO NOTHING;
+	`); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

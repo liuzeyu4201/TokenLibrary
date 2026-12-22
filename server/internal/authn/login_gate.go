@@ -55,6 +55,15 @@ func (g *LoginGate) Release(ip string, failed bool) {
 	if failed {
 		g.failures[ip] = append(g.failures[ip], g.now())
 		g.prune(ip)
+		if len(g.failures) > 256 {
+			g.pruneAll()
+		}
+	}
+}
+
+func (g *LoginGate) pruneAll() {
+	for k := range g.failures {
+		g.prune(k)
 	}
 }
 

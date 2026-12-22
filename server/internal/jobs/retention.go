@@ -14,6 +14,28 @@ import (
 	"tokenlibrary/internal/store"
 )
 
+// hasRetentionWork performs an index-backed read-only check so the background
+// loop avoids acquiring the exclusive write lock or writing WAL when idle.
+func hasRetentionWork(ctx context.Context, s *store.Store) (bool, error) {
+	var work bool
+	err := s.Pool.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM objects WHERE library_id=$1 AND state='trashed' AND purge_at<=now())
+		OR EXISTS(SELECT 1 FROM uploads WHERE library_id=$1 AND expires_at<=now())
+		OR EXISTS(SELECT 1 FROM sync_snapshots WHERE library_id=$1 AND (expires_at<=now() OR state<>'ready'))
+		OR EXISTS(SELECT 1 FROM blobs WHERE library_id=$1 AND (state='deleting' OR unreferenced_at<=now()-interval '1 day'))`, s.LibID).Scan(&work)
+	return work, err
+}
+
+func markUnreferencedBlobs(ctx context.Context, s *store.Store) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE blobs b SET unreferenced_at=now()
+		WHERE library_id=$1 AND unreferenced_at IS NULL
+		AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id)
+		AND NOT EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id)
+		AND NOT EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id)
+		AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND expires_at>now())`, s.LibID)
+	return err
+}
+
 func PurgeExpired(ctx context.Context, s *store.Store) (int, error) {
 	if err := ValidateRoots(s.Cfg.DataRoot, s.Cfg.BackupRoot); err != nil {
 		return 0, err
@@ -92,11 +114,15 @@ func purgeExpiredLocked(ctx context.Context, s *store.Store) (int, error) {
 			return 0, err
 		}
 	}
-	if _, err = tx.Exec(ctx, `UPDATE libraries SET change_seq=$2 WHERE id=$1`, s.LibID, seq); err != nil {
-		return 0, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return 0, err
+	if len(objects) > 0 {
+		if _, err = tx.Exec(ctx, `UPDATE libraries SET change_seq=$2 WHERE id=$1`, s.LibID, seq); err != nil {
+			return 0, err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return 0, err
+		}
+	} else {
+		_ = tx.Rollback(ctx)
 	}
 	if err = collectBlobs(ctx, s); err != nil {
 		return len(objects), err
@@ -104,8 +130,7 @@ func purgeExpiredLocked(ctx context.Context, s *store.Store) (int, error) {
 	return len(objects), nil
 }
 func collectBlobs(ctx context.Context, s *store.Store) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE blobs b SET unreferenced_at=coalesce(unreferenced_at,now()) WHERE library_id=$1 AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND expires_at>now())`, s.LibID)
-	if err != nil {
+	if err := markUnreferencedBlobs(ctx, s); err != nil {
 		return err
 	}
 	rows, err := s.Pool.Query(ctx, `UPDATE blobs b SET state='deleting' WHERE library_id=$1 AND (state='deleting' OR unreferenced_at<=now()-interval '1 day') AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND expires_at>now()) RETURNING id`, s.LibID)
@@ -282,6 +307,13 @@ func cleanupEphemeral(ctx context.Context, s *store.Store) error {
 		if err != nil {
 			return err
 		}
+	}
+	var hasExpiredSnapshots bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sync_snapshots WHERE library_id=$1 AND (expires_at<=now() OR state<>'ready'))`, s.LibID).Scan(&hasExpiredSnapshots); err != nil {
+		return err
+	}
+	if !hasExpiredSnapshots {
+		return nil
 	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {

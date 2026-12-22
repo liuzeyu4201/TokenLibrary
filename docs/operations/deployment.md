@@ -8,7 +8,7 @@
 - `DEPLOYMENT=server`：公网只有 Caddy 的 TCP 80/443、UDP 443；app、PostgreSQL 没有公开端口。Caddy 管理 HTTPS/WSS 和证书续期，app 只在内部 HTTP 监听。
 - PostgreSQL 与备份工具同为 17，运行镜像和数据库镜像使用同一固定摘要。Caddy 固定 2.11.4 和镜像摘要。升级先在隔离库完成 dump/restore 回归，再一起更新工具与数据库；不能只换 PostgreSQL 主版本。
 
-当前实现用 Caddy 取代历史方案中的 Nginx/Certbot：证书签发、续期、反向代理集中在一个服务；旧 `deploy/nginx.conf` 不再被 Compose 使用。旧部署迁移时应先准备好新镜像和配置，再停止属于本项目的旧 Nginx/Certbot，释放 80/443；不要停止机器上其他项目的代理。
+当前实现用 Caddy 取代历史方案中的 Nginx/Certbot：证书签发、续期、反向代理集中在一个服务；旧 `deploy/nginx.conf` 已移除。旧部署迁移时应先准备好新镜像和配置，再停止属于本项目的旧 Nginx/Certbot，释放 80/443；不要停止机器上其他项目的代理。
 
 ## 首次配置
 

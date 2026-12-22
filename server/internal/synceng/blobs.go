@@ -53,10 +53,36 @@ func (e *Engine) validateSnapshot(ctx context.Context, tx pgx.Tx, kind string, s
 	if err != nil {
 		return err
 	}
-	for _, id := range refs {
-		var ready bool
-		if err := tx.QueryRow(ctx, `SELECT state='ready' FROM blobs WHERE id=$1 AND library_id=$2`, id, e.S.LibID).Scan(&ready); err != nil || !ready {
-			return fmt.Errorf("blob %s is not ready", id)
+	if len(refs) > 0 {
+		seen := make(map[uuid.UUID]struct{}, len(refs))
+		ids := make([]uuid.UUID, 0, len(refs))
+		for _, id := range refs {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+		rows, err := tx.Query(ctx, `SELECT id FROM blobs WHERE library_id=$1 AND state='ready' AND id = ANY($2)`, e.S.LibID, ids)
+		if err != nil {
+			return err
+		}
+		ready := make(map[uuid.UUID]struct{}, len(ids))
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ready[id] = struct{}{}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, ok := ready[id]; !ok {
+				return fmt.Errorf("blob %s is not ready", id)
+			}
 		}
 	}
 	return nil
@@ -124,13 +150,26 @@ func (e *Engine) setBlobRefs(ctx context.Context, tx pgx.Tx, ownerKind string, o
 	if _, err := tx.Exec(ctx, `DELETE FROM blob_refs WHERE owner_kind=$1 AND owner_id=$2`, ownerKind, owner); err != nil {
 		return err
 	}
+	if len(refs) == 0 {
+		return nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(refs))
+	unique := make([]uuid.UUID, 0, len(refs))
+	batch := &pgx.Batch{}
 	for slot, id := range refs {
-		if _, err := tx.Exec(ctx, `INSERT INTO blob_refs(blob_id,owner_kind,owner_id,slot) VALUES($1,$2,$3,$4)`, id, ownerKind, owner, slot); err != nil {
-			return err
+		batch.Queue(`INSERT INTO blob_refs(blob_id,owner_kind,owner_id,slot) VALUES($1,$2,$3,$4)`, id, ownerKind, owner, slot)
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE blobs SET unreferenced_at=NULL WHERE id=$1`, id); err != nil {
+	}
+	batch.Queue(`UPDATE blobs SET unreferenced_at=NULL WHERE id = ANY($1) AND unreferenced_at IS NOT NULL`, unique)
+	br := tx.SendBatch(ctx, batch)
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
 			return err
 		}
 	}
-	return nil
+	return br.Close()
 }

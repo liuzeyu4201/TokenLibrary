@@ -49,7 +49,7 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 	if err := r.SetTrustedProxies(proxies); err != nil {
 		_ = r.SetTrustedProxies(nil)
 	}
-	r.Use(gin.Recovery(), accessLog(), observeHTTP())
+	r.Use(gin.Recovery(), accessLog(strings.EqualFold(cfg.LogLevel, "debug")))
 	sv := &Server{Cfg: cfg, S: s, E: &synceng.Engine{S: s}, J: j, Logins: authn.NewLoginGate(time.Now), Hub: newChangeHub()}
 
 	r.GET("/health/live", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
@@ -93,7 +93,7 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 
 func (s *Server) ready(c *gin.Context) {
 	ctx := c.Request.Context()
-	maint, err := s.S.Ready(ctx)
+	maint, err := s.S.ReadyFresh(ctx)
 	if err != nil {
 		c.JSON(503, gin.H{"ready": false})
 		return
@@ -116,6 +116,8 @@ type sessionInfo struct {
 	Platform string
 }
 
+const deviceTouchInterval = 5 * time.Minute
+
 func (s *Server) requireSession(c *gin.Context) {
 	h := c.GetHeader("Authorization")
 	tok := strings.TrimPrefix(h, "Bearer ")
@@ -125,12 +127,19 @@ func (s *Server) requireSession(c *gin.Context) {
 	}
 	hash := authn.SHA256Bytes(tok)
 	var sid, did uuid.UUID
-	// Authorize and renew together. A revoked/expired session must never be
-	// renewed by a request racing logout, and a failed renewal is not success.
-	err := s.S.Pool.QueryRow(c, `UPDATE sessions SET last_seen_at=now()
+	var name, platform string
+	var devLastSeen *time.Time
+	// Authorize and renew together, joining device info in a single round-trip.
+	// A revoked/expired session must never be renewed by a request racing logout,
+	// and a failed renewal is not success.
+	err := s.S.Pool.QueryRow(c, `WITH sess AS (
+		UPDATE sessions SET last_seen_at=now()
 		WHERE token_hash=$1 AND library_id=$2 AND credential_generation=$3
 		AND revoked_at IS NULL AND last_seen_at>=now()-interval '90 days'
-		RETURNING id, device_id`, hash, s.S.LibID, s.Cfg.CredentialGen).Scan(&sid, &did)
+		RETURNING id, device_id
+	)
+	SELECT s.id, s.device_id, coalesce(d.name,''), coalesce(d.platform,''), d.last_seen_at
+	FROM sess s LEFT JOIN devices d ON d.id=s.device_id`, hash, s.S.LibID, s.Cfg.CredentialGen).Scan(&sid, &did, &name, &platform, &devLastSeen)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.AbortWithStatusJSON(401, errBody(c, "UNAUTHORIZED", "session", false))
 		return
@@ -139,8 +148,7 @@ func (s *Server) requireSession(c *gin.Context) {
 		c.AbortWithStatusJSON(503, errBody(c, "UNAVAILABLE", "session renewal unavailable", true))
 		return
 	}
-	var name, platform string
-	_ = s.S.Pool.QueryRow(c, `SELECT name, platform FROM devices WHERE id=$1`, did).Scan(&name, &platform)
+	staleDevice := devLastSeen == nil || time.Since(*devLastSeen) >= deviceTouchInterval
 	if p := cleanPlatform(c.GetHeader("X-Device-Platform")); p != "" {
 		n := cleanDeviceName(c.GetHeader("X-Device-Name"))
 		if p != platform || (n != "" && n != name) {
@@ -149,10 +157,10 @@ func (s *Server) requireSession(c *gin.Context) {
 			}
 			_, _ = s.S.Pool.Exec(c, `UPDATE devices SET platform=$1, name=$2, last_seen_at=now() WHERE id=$3`, p, n, did)
 			platform, name = p, n
-		} else {
+		} else if staleDevice {
 			_, _ = s.S.Pool.Exec(c, `UPDATE devices SET last_seen_at=now() WHERE id=$1`, did)
 		}
-	} else {
+	} else if staleDevice {
 		_, _ = s.S.Pool.Exec(c, `UPDATE devices SET last_seen_at=now() WHERE id=$1`, did)
 	}
 	if ep := c.GetHeader("X-Library-Epoch"); ep != "" && c.Request.Method != "GET" {
@@ -200,13 +208,11 @@ func (s *Server) login(c *gin.Context) {
 	// ClientIP uses X-Forwarded-For only after SetTrustedProxies names that peer.
 	if err := s.Logins.Acquire(c.ClientIP()); err != nil {
 		if errors.Is(err, authn.ErrVerifyBusy) {
-			authAttempts.WithLabelValues("busy").Inc()
 			logAuth("busy", "password_verification", c.ClientIP())
 			c.Header("Retry-After", "1")
 			c.JSON(429, errBody(c, "BUSY", "password verification busy", true))
 			return
 		}
-		authAttempts.WithLabelValues("rate_limited").Inc()
 		logAuth("rate_limited", "login_attempts", c.ClientIP())
 		c.Header("Retry-After", "900")
 		c.JSON(429, errBody(c, "RATE_LIMITED", "too many login attempts", false))
@@ -215,7 +221,6 @@ func (s *Server) login(c *gin.Context) {
 	ok := req.Username == s.Cfg.AdminUsername && authn.VerifyPassword(s.Cfg.AdminPasswordHash, req.Password)
 	s.Logins.Release(c.ClientIP(), !ok)
 	if !ok {
-		authAttempts.WithLabelValues("failure").Inc()
 		logAuth("failure", "credentials", c.ClientIP())
 		c.JSON(401, errBody(c, "UNAUTHORIZED", "invalid credentials", false))
 		return
@@ -232,12 +237,10 @@ func (s *Server) login(c *gin.Context) {
 	_, err = s.S.Pool.Exec(c, `INSERT INTO sessions(id, device_id, library_id, token_hash, credential_generation) VALUES ($1,$2,$3,$4,$5)`,
 		sid, did, s.S.LibID, authn.SHA256Bytes(tok), s.Cfg.CredentialGen)
 	if err != nil {
-		authAttempts.WithLabelValues("failure").Inc()
 		logAuth("failure", "session", c.ClientIP())
 		c.JSON(500, errBody(c, "INTERNAL", "session", false))
 		return
 	}
-	authAttempts.WithLabelValues("success").Inc()
 	logAuth("success", "credentials", c.ClientIP())
 	c.JSON(200, gin.H{"data": gin.H{
 		"sessionToken": tok,
@@ -272,12 +275,7 @@ func (s *Server) meta(c *gin.Context) {
 }
 
 func (s *Server) operations(c *gin.Context) {
-	if maint, _ := s.S.Ready(c); maint {
-		c.Header("Retry-After", "30")
-		c.JSON(503, errBody(c, "MAINTENANCE", "cloud writes paused", true))
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 16<<20))
 	if err != nil {
 		c.JSON(422, errBody(c, "VALIDATION", "body", false))
 		return
@@ -450,21 +448,55 @@ func (s *Server) tombstones(c *gin.Context) {
 	if len(req.IDs) > 1000 {
 		req.IDs = req.IDs[:1000]
 	}
-	out := []gin.H{}
-	for _, sID := range req.IDs {
+	parsed := make([]uuid.UUID, len(req.IDs))
+	valid := make([]bool, len(req.IDs))
+	unique := make([]uuid.UUID, 0, len(req.IDs))
+	seen := make(map[uuid.UUID]struct{}, len(req.IDs))
+	for i, sID := range req.IDs {
 		id, err := uuid.Parse(sID)
 		if err != nil {
+			continue
+		}
+		parsed[i] = id
+		valid[i] = true
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
+		}
+	}
+	deleted := make(map[uuid.UUID]struct{})
+	present := make(map[uuid.UUID]struct{})
+	if len(unique) > 0 {
+		if rows, err := s.S.Pool.Query(c, `SELECT object_id FROM tombstones WHERE library_id=$1 AND object_id = ANY($2)`, s.S.LibID, unique); err == nil {
+			for rows.Next() {
+				var id uuid.UUID
+				if rows.Scan(&id) == nil {
+					deleted[id] = struct{}{}
+				}
+			}
+			rows.Close()
+		}
+		if rows, err := s.S.Pool.Query(c, `SELECT id FROM objects WHERE id = ANY($1)`, unique); err == nil {
+			for rows.Next() {
+				var id uuid.UUID
+				if rows.Scan(&id) == nil {
+					present[id] = struct{}{}
+				}
+			}
+			rows.Close()
+		}
+	}
+	out := make([]gin.H, 0, len(req.IDs))
+	for i, sID := range req.IDs {
+		if !valid[i] {
 			out = append(out, gin.H{"id": sID, "state": "unknown"})
 			continue
 		}
-		var n int
-		_ = s.S.Pool.QueryRow(c, `SELECT 1 FROM tombstones WHERE library_id=$1 AND object_id=$2`, s.S.LibID, id).Scan(&n)
-		if n == 1 {
+		if _, ok := deleted[parsed[i]]; ok {
 			out = append(out, gin.H{"id": sID, "state": "deleted"})
 			continue
 		}
-		_ = s.S.Pool.QueryRow(c, `SELECT 1 FROM objects WHERE id=$1`, id).Scan(&n)
-		if n == 1 {
+		if _, ok := present[parsed[i]]; ok {
 			out = append(out, gin.H{"id": sID, "state": "present"})
 		} else {
 			out = append(out, gin.H{"id": sID, "state": "unknown"})
@@ -510,11 +542,6 @@ func (s *Server) importFile(c *gin.Context) {
 		return
 	}
 	defer f.Close()
-	body, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil || int64(len(body)) > maxSize {
-		c.JSON(413, errBody(c, "TOO_LARGE", "size", false))
-		return
-	}
 	folderID := s.S.RootID
 	if raw := c.PostForm("folderId"); raw != "" {
 		folderID, err = uuid.Parse(raw)
@@ -523,8 +550,70 @@ func (s *Server) importFile(c *gin.Context) {
 			return
 		}
 	}
-	sum := sha256.Sum256(body)
-	input, _ := json.Marshal(map[string]any{"filename": fh.Filename, "folderId": folderID.String(), "sha256": hex.EncodeToString(sum[:]), "size": len(body), "kind": kind})
+	var (
+		body             []byte
+		sum              [32]byte
+		bodySize         int64
+		bid              uuid.UUID
+		dst              string
+		stagedPath       string
+		passwordRequired bool
+	)
+	if kind == "md" {
+		body, err = io.ReadAll(io.LimitReader(f, maxSize+1))
+		if err != nil || int64(len(body)) > maxSize {
+			c.JSON(413, errBody(c, "TOO_LARGE", "size", false))
+			return
+		}
+		sum = sha256.Sum256(body)
+		bodySize = int64(len(body))
+	} else {
+		bid = uuid.NewSHA1(opID, []byte("import-blob"))
+		dst = store.BlobPath(s.Cfg.DataRoot, bid)
+		if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
+			c.JSON(500, errBody(c, "INTERNAL", "blob directory", false))
+			return
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(dst), ".import-*")
+		if err != nil {
+			c.JSON(500, errBody(c, "INTERNAL", "blob temp", false))
+			return
+		}
+		stagedPath = tmp.Name()
+		defer os.Remove(stagedPath)
+		if err = tmp.Chmod(0640); err != nil {
+			tmp.Close()
+			c.JSON(500, errBody(c, "INTERNAL", "blob write", false))
+			return
+		}
+		hasher := sha256.New()
+		var pdfScan pdfcheck.Scanner
+		dstWriter := io.MultiWriter(tmp, hasher)
+		if mime == "application/pdf" {
+			dstWriter = io.MultiWriter(tmp, hasher, &pdfScan)
+		}
+		bufPtr := copyBufPool.Get().(*[]byte)
+		written, copyErr := io.CopyBuffer(dstWriter, io.LimitReader(f, maxSize+1), *bufPtr)
+		copyBufPool.Put(bufPtr)
+		if copyErr != nil || written > maxSize {
+			tmp.Close()
+			c.JSON(413, errBody(c, "TOO_LARGE", "size", false))
+			return
+		}
+		if err = tmp.Sync(); err == nil {
+			err = tmp.Close()
+		} else {
+			_ = tmp.Close()
+		}
+		if err != nil {
+			c.JSON(500, errBody(c, "INTERNAL", "blob write", false))
+			return
+		}
+		copy(sum[:], hasher.Sum(nil))
+		bodySize = written
+		passwordRequired = mime == "application/pdf" && pdfScan.Result().PasswordRequired
+	}
+	input, _ := json.Marshal(map[string]any{"filename": fh.Filename, "folderId": folderID.String(), "sha256": hex.EncodeToString(sum[:]), "size": bodySize, "kind": kind})
 	inputHash := sha256.Sum256(input)
 	conn, err := s.S.Pool.Acquire(c)
 	if err != nil {
@@ -577,7 +666,6 @@ func (s *Server) importFile(c *gin.Context) {
 		env.Action = "createMarkdown"
 		env.DesiredSnapshot["markdownSource"] = string(body)
 	} else {
-		bid := uuid.NewSHA1(opID, []byte("import-blob"))
 		var oldHash []byte
 		err = conn.QueryRow(c, `SELECT sha256 FROM blobs WHERE id=$1`, bid).Scan(&oldHash)
 		if err == nil && !bytes.Equal(oldHash, sum[:]) {
@@ -588,36 +676,11 @@ func (s *Server) importFile(c *gin.Context) {
 			c.JSON(503, errBody(c, "UNAVAILABLE", "blob", true))
 			return
 		}
-		dst := store.BlobPath(s.Cfg.DataRoot, bid)
-		if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
-			c.JSON(500, errBody(c, "INTERNAL", "blob directory", false))
-			return
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(dst), ".import-*")
-		if err != nil {
-			c.JSON(500, errBody(c, "INTERNAL", "blob temp", false))
-			return
-		}
-		defer os.Remove(tmp.Name())
-		if err = tmp.Chmod(0640); err == nil {
-			_, err = tmp.Write(body)
-		}
-		if err == nil {
-			err = tmp.Sync()
-		}
-		closeErr := tmp.Close()
-		if err == nil {
-			err = closeErr
-		}
-		if err == nil {
-			err = os.Rename(tmp.Name(), dst)
-		}
-		if err != nil {
+		if err = os.Rename(stagedPath, dst); err != nil {
 			c.JSON(500, errBody(c, "INTERNAL", "blob write", false))
 			return
 		}
-		passwordRequired := mime == "application/pdf" && pdfcheck.Classify(body).PasswordRequired
-		if _, err = conn.Exec(c, `INSERT INTO blobs(id,library_id,sha256,size,mime,state,password_required) VALUES($1,$2,$3,$4,$5,'ready',$6) ON CONFLICT(id) DO UPDATE SET state='ready', password_required=EXCLUDED.password_required`, bid, s.S.LibID, sum[:], len(body), mime, passwordRequired); err != nil {
+		if _, err = conn.Exec(c, `INSERT INTO blobs(id,library_id,sha256,size,mime,state,password_required) VALUES($1,$2,$3,$4,$5,'ready',$6) ON CONFLICT(id) DO UPDATE SET state='ready', password_required=EXCLUDED.password_required`, bid, s.S.LibID, sum[:], bodySize, mime, passwordRequired); err != nil {
 			c.JSON(500, errBody(c, "INTERNAL", "blob record", false))
 			return
 		}
@@ -738,10 +801,15 @@ func errBody(c *gin.Context, code, msg string, retry bool) gin.H {
 }
 
 func reqID(c *gin.Context) string {
-	if v := c.GetHeader("X-Request-Id"); v != "" {
+	if v := c.GetString("requestId"); v != "" {
 		return v
 	}
-	return uuid.NewString()
+	id := c.GetHeader("X-Request-Id")
+	if id == "" {
+		id = uuid.NewString()
+	}
+	c.Set("requestId", id)
+	return id
 }
 
 func nz(s, d string) string {

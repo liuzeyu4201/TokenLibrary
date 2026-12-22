@@ -14,11 +14,16 @@ var (
 // Accept reports whether these bytes may replace an unavailable blob.
 // The original hash and size are the only accepted identity.
 func Accept(state string, expectedHash []byte, expectedSize int64, body []byte) error {
+	sum := sha256.Sum256(body)
+	return AcceptDigest(state, expectedHash, expectedSize, sum[:], int64(len(body)))
+}
+
+// AcceptDigest validates a streaming repair without buffering the entire blob in memory.
+func AcceptDigest(state string, expectedHash []byte, expectedSize int64, actualHash []byte, actualSize int64) error {
 	if state != "unavailable" {
 		return ErrNotRepairable
 	}
-	sum := sha256.Sum256(body)
-	if int64(len(body)) != expectedSize || !bytes.Equal(sum[:], expectedHash) {
+	if actualSize != expectedSize || !bytes.Equal(actualHash, expectedHash) {
 		return ErrMismatch
 	}
 	return nil

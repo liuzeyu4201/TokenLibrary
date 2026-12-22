@@ -23,17 +23,38 @@ func (r *Runner) Loop(ctx context.Context) {
 	if err := r.recoverInterrupted(ctx); err != nil {
 		log.Printf("jobs recovery: %v", err)
 	}
+	retentionInterval := r.S.Cfg.RetentionInterval
+	if retentionInterval <= 0 {
+		retentionInterval = 5 * time.Minute
+	}
+	const backupCleanupInterval = time.Hour
 	retentionDone := make(chan struct{})
 	go func() {
 		defer close(retentionDone)
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(retentionInterval)
 		defer ticker.Stop()
+		var lastHourly time.Time
 		for {
-			if _, err := PurgeExpired(ctx, r.S); err != nil && !errors.Is(err, ErrBusy) {
-				log.Printf("retention: %v", err)
+			hourlyDue := lastHourly.IsZero() || time.Since(lastHourly) >= backupCleanupInterval
+			if hourlyDue {
+				if err := markUnreferencedBlobs(ctx, r.S); err != nil {
+					log.Printf("blob mark: %v", err)
+				}
 			}
-			if err := CleanupExpiredBackups(ctx, r.S, time.Now()); err != nil {
-				log.Printf("backup retention: %v", err)
+			work, err := hasRetentionWork(ctx, r.S)
+			if err != nil {
+				log.Printf("retention check: %v", err)
+			} else if work {
+				if _, err := PurgeExpired(ctx, r.S); err != nil && !errors.Is(err, ErrBusy) {
+					log.Printf("retention: %v", err)
+				}
+			}
+			if hourlyDue {
+				if err := CleanupExpiredBackups(ctx, r.S, time.Now()); err != nil {
+					log.Printf("backup retention: %v", err)
+				} else {
+					lastHourly = time.Now()
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -43,17 +64,41 @@ func (r *Runner) Loop(ctx context.Context) {
 		}
 	}()
 	defer func() { <-retentionDone }()
-	t := time.NewTicker(30 * time.Second)
-	defer t.Stop()
+	if !r.S.Cfg.BackupsEnabled() {
+		log.Printf("scheduled backups disabled (BACKUP_ENABLED=false)")
+		<-ctx.Done()
+		return
+	}
+	loc, locErr := time.LoadLocation(r.S.Cfg.BackupTimezone)
+	clock, clockErr := time.Parse("15:04", r.S.Cfg.BackupTime)
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
-		if err := r.maybeBackup(ctx); err != nil && !errors.Is(err, ErrBusy) {
-			log.Printf("backup: %v", err)
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-timer.C:
 		}
+		var nextWait time.Duration
+		if locErr != nil || clockErr != nil {
+			if err := r.maybeBackup(ctx); err != nil && !errors.Is(err, ErrBusy) {
+				log.Printf("backup: %v", err)
+			}
+			nextWait = 5 * time.Minute
+		} else {
+			var err error
+			nextWait, err = r.maybeBackupScheduled(ctx, loc, clock)
+			if err != nil && !errors.Is(err, ErrBusy) {
+				log.Printf("backup: %v", err)
+			}
+			if nextWait < time.Minute {
+				nextWait = time.Minute
+			} else if nextWait > time.Hour {
+				// Cap sleep at 1h so host sleep/wake or DST shifts are caught promptly.
+				nextWait = time.Hour
+			}
+		}
+		timer.Reset(nextWait)
 	}
 }
 func (r *Runner) recoverInterrupted(ctx context.Context) error {
@@ -75,35 +120,62 @@ func ScheduledTime(now time.Time, hhmm, zone string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("backup time: %w", err)
 	}
+	return scheduledWithParsed(now, clock, loc), nil
+}
+func scheduledWithParsed(now, clock time.Time, loc *time.Location) time.Time {
 	local := now.In(loc)
 	due := time.Date(local.Year(), local.Month(), local.Day(), clock.Hour(), clock.Minute(), 0, 0, loc)
 	if due.After(local) {
 		due = due.AddDate(0, 0, -1)
 	}
-	return due.UTC(), nil
+	return due.UTC()
+}
+func nextDueAfter(now, clock time.Time, loc *time.Location) time.Time {
+	local := now.In(loc)
+	next := time.Date(local.Year(), local.Month(), local.Day(), clock.Hour(), clock.Minute(), 0, 0, loc)
+	if !next.After(local) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next.UTC()
 }
 func (r *Runner) maybeBackup(ctx context.Context) error {
-	due, err := ScheduledTime(time.Now(), r.S.Cfg.BackupTime, r.S.Cfg.BackupTimezone)
+	loc, err := time.LoadLocation(r.S.Cfg.BackupTimezone)
 	if err != nil {
-		return err
+		return fmt.Errorf("backup timezone: %w", err)
 	}
+	clock, err := time.Parse("15:04", r.S.Cfg.BackupTime)
+	if err != nil {
+		return fmt.Errorf("backup time: %w", err)
+	}
+	_, err = r.maybeBackupScheduled(ctx, loc, clock)
+	return err
+}
+func (r *Runner) maybeBackupScheduled(ctx context.Context, loc *time.Location, clock time.Time) (time.Duration, error) {
+	now := time.Now()
+	due := scheduledWithParsed(now, clock, loc)
 	var attempts int
 	var success bool
 	var last *time.Time
-	err = r.S.Pool.QueryRow(ctx, `SELECT count(*),coalesce(bool_or(state='success'),false),max(heartbeat_at) FROM jobs WHERE type='backup' AND scheduled_for=$1`, due).Scan(&attempts, &success, &last)
-	if err != nil || success || attempts >= 3 {
-		return err
+	err := r.S.Pool.QueryRow(ctx, `SELECT count(*),coalesce(bool_or(state='success'),false),max(heartbeat_at) FROM jobs WHERE type='backup' AND scheduled_for=$1`, due).Scan(&attempts, &success, &last)
+	if err != nil {
+		return time.Minute, err
+	}
+	if success || attempts >= 3 {
+		return time.Until(nextDueAfter(now, clock, loc)), nil
 	}
 	if attempts > 0 && last != nil {
 		delay := 15 * time.Minute
 		if attempts > 1 {
 			delay = time.Hour
 		}
-		if time.Now().Before(last.Add(delay)) {
-			return nil
+		if wait := time.Until(last.Add(delay)); wait > 0 {
+			return wait, nil
 		}
 	}
-	return r.runBackup(ctx, due, attempts+1)
+	if err := r.runBackup(ctx, due, attempts+1); err != nil {
+		return 15 * time.Minute, err
+	}
+	return time.Until(nextDueAfter(time.Now(), clock, loc)), nil
 }
 func (r *Runner) RunBackup(ctx context.Context) error { return r.runBackup(ctx, time.Now().UTC(), 1) }
 func (r *Runner) runBackup(parent context.Context, scheduled time.Time, attempt int) (err error) {

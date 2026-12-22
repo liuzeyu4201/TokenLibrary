@@ -14,7 +14,6 @@ import (
 
 type Config struct {
 	ListenAddr         string
-	MetricsAddr        string
 	DatabaseURL        string
 	DataRoot           string
 	BackupRoot         string
@@ -23,9 +22,12 @@ type Config struct {
 	UploadTokenHash    []byte
 	UploadTokenEnabled bool
 	PublicBaseURL      string
+	BackupEnabled      *bool
 	BackupTime         string
 	BackupTimezone     string
 	BackupTimeout      time.Duration
+	RetentionInterval  time.Duration
+	DBMaxConns         int32
 	LogLevel           string
 	TestHooks          bool
 	SchemaPath         string
@@ -35,18 +37,26 @@ type Config struct {
 	TrustedProxyCIDRs []string
 }
 
+// BackupsEnabled defaults to true when BackupEnabled is unset (e.g. direct struct construction in tests).
+func (c Config) BackupsEnabled() bool {
+	return c.BackupEnabled == nil || *c.BackupEnabled
+}
+
 func Load() (Config, error) {
+	backupEnabled := parseBoolDefault(os.Getenv("BACKUP_ENABLED"), true)
 	c := Config{
 		ListenAddr:        getenv("LISTEN_ADDR", ":8080"),
-		MetricsAddr:       getenv("METRICS_ADDR", ":9091"),
 		DatabaseURL:       os.Getenv("DATABASE_URL"),
 		DataRoot:          os.Getenv("DATA_ROOT"),
 		BackupRoot:        os.Getenv("BACKUP_ROOT"),
 		AdminUsername:     os.Getenv("ADMIN_USERNAME"),
 		AdminPasswordHash: os.Getenv("ADMIN_PASSWORD_HASH"),
 		PublicBaseURL:     os.Getenv("PUBLIC_BASE_URL"),
+		BackupEnabled:     &backupEnabled,
 		BackupTime:        getenv("BACKUP_TIME", "03:00"),
 		BackupTimezone:    getenv("BACKUP_TIMEZONE", "Asia/Shanghai"),
+		RetentionInterval: 5 * time.Minute,
+		DBMaxConns:        6,
 		LogLevel:          getenv("LOG_LEVEL", "info"),
 		TestHooks:         os.Getenv("TOKENLIBRARY_TEST_HOOKS") == "1",
 		SchemaPath:        getenv("SCHEMA_PATH", "schema/initial.sql"),
@@ -58,6 +68,21 @@ func Load() (Config, error) {
 		d = 20 * time.Minute
 	}
 	c.BackupTimeout = d
+	if raw := strings.TrimSpace(os.Getenv("RETENTION_INTERVAL")); raw != "" {
+		if ri, err := time.ParseDuration(raw); err == nil && ri >= time.Second {
+			c.RetentionInterval = ri
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("DB_MAX_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n < 2 {
+				n = 2
+			} else if n > 50 {
+				n = 50
+			}
+			c.DBMaxConns = int32(n)
+		}
+	}
 	c.UploadTokenEnabled = getenv("UPLOAD_TOKEN_ENABLED", "true") == "true"
 	if h := os.Getenv("UPLOAD_TOKEN_HASH"); h != "" {
 		b, err := hex.DecodeString(strings.TrimPrefix(h, "sha256:"))
@@ -122,4 +147,15 @@ func getenv(k, d string) string {
 		return v
 	}
 	return d
+}
+
+func parseBoolDefault(raw string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
 }

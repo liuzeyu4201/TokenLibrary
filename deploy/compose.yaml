@@ -10,6 +10,23 @@ services:
   postgres:
     <<: *runtime
     image: postgres:17-bookworm@sha256:639ab7ceb90e13123085b741fb31ef493fba25463002f6da665352e7b534b652
+    command:
+      - postgres
+      - -c
+      - shared_buffers=32MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=25
+      - -c
+      - max_wal_size=256MB
+      - -c
+      - min_wal_size=64MB
+      - -c
+      - checkpoint_completion_target=0.9
+    mem_limit: 256m
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-tokenlibrary}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -18,9 +35,10 @@ services:
       - ${POSTGRES_DATA_ROOT:-${DATA_ROOT}/postgres}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tokenlibrary} -d ${POSTGRES_DB:-tokenlibrary}"]
-      interval: 3s
+      interval: 15s
       timeout: 3s
-      retries: 20
+      start_period: 10s
+      retries: 10
     ports:
       - "127.0.0.1:5432:5432"
     networks:
@@ -31,6 +49,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+    mem_limit: 256m
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,9 +62,13 @@ services:
       UPLOAD_TOKEN_HASH: ${UPLOAD_TOKEN_HASH}
       UPLOAD_TOKEN_ENABLED: ${UPLOAD_TOKEN_ENABLED:-true}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:8080}
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
       BACKUP_TIME: ${BACKUP_TIME:-03:00}
       BACKUP_TIMEZONE: ${BACKUP_TIMEZONE:-Asia/Shanghai}
       BACKUP_TIMEOUT: ${BACKUP_TIMEOUT:-20m}
+      RETENTION_INTERVAL: ${RETENTION_INTERVAL:-5m}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-6}
+      GOMEMLIMIT: ${GOMEMLIMIT:-128MiB}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LISTEN_ADDR: :8080
       TOKENLIBRARY_TEST_HOOKS: ${TOKENLIBRARY_TEST_HOOKS:-0}

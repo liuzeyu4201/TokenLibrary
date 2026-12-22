@@ -351,3 +351,30 @@ func TestRetentionExpiresUploadButKeepsResumableUpload(t *testing.T) {
 		}
 	}
 }
+
+func TestHasRetentionWorkSkipsIdleLibrary(t *testing.T) {
+	s, _, _ := localPG(t)
+	ctx := context.Background()
+	work, err := hasRetentionWork(ctx, s)
+	must(t, err)
+	if work {
+		t.Fatal("idle library reported pending retention work")
+	}
+	blob, _ := seedBlob(t, s, "expired-check")
+	_ = seedDocument(t, s, blob, true)
+	work, err = hasRetentionWork(ctx, s)
+	must(t, err)
+	if !work {
+		t.Fatal("expired trashed document was not detected by hasRetentionWork")
+	}
+	n, err := PurgeExpired(ctx, s)
+	must(t, err)
+	if n != 1 {
+		t.Fatalf("purged=%d want 1", n)
+	}
+	work, err = hasRetentionWork(ctx, s)
+	must(t, err)
+	if work {
+		t.Fatal("library still reported retention work after purge")
+	}
+}

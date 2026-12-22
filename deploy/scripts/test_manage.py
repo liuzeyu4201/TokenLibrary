@@ -80,4 +80,14 @@ class DeploymentValidationTests(unittest.TestCase):
         with patch.object(manage, "urlopen", side_effect=OSError("certificate verify failed")), patch.object(manage.time, "sleep"), patch.object(manage.time, "monotonic", side_effect=[0, 0, 601]):
             with self.assertRaisesRegex(ValueError, "HTTPS did not become trusted"): manage.wait_https("https://library.example.com")
 
+    def test_backup_enabled_and_db_max_conns_validation(self):
+        self.settings["BACKUP_ENABLED"] = "false"
+        self.settings["DB_MAX_CONNS"] = "4"
+        self.assertEqual(manage.validate(self.settings)[2], "local")
+        self.settings["BACKUP_ENABLED"] = "maybe"
+        with self.assertRaisesRegex(ValueError, "BACKUP_ENABLED"): manage.validate(self.settings)
+        self.settings["BACKUP_ENABLED"] = "true"
+        self.settings["DB_MAX_CONNS"] = "1"
+        with self.assertRaisesRegex(ValueError, "DB_MAX_CONNS"): manage.validate(self.settings)
+
 if __name__ == "__main__": unittest.main()

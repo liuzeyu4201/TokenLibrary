@@ -19,7 +19,10 @@ import (
 	"tokenlibrary/internal/config"
 )
 
-const SchemaFingerprintEnv = "SCHEMA_FINGERPRINT"
+const (
+	SchemaFingerprintEnv = "SCHEMA_FINGERPRINT"
+	singletonPingTTL     = 2 * time.Second
+)
 
 type Store struct {
 	// Writes coordinates all document/blob mutations with a consistent backup.
@@ -27,6 +30,7 @@ type Store struct {
 	Writes      sync.RWMutex
 	singleton   *pgxpool.Conn
 	singletonMu sync.Mutex
+	lastPing    time.Time
 	Pool        *pgxpool.Pool
 	Cfg         config.Config
 	FP          string
@@ -50,7 +54,14 @@ func Connect(ctx context.Context, cfg config.Config) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	poolCfg.MaxConns = 10
+	maxConns := cfg.DBMaxConns
+	if maxConns < 2 {
+		maxConns = 6
+	}
+	poolCfg.MaxConns = maxConns
+	poolCfg.MinConns = 0
+	poolCfg.MaxConnIdleTime = 2 * time.Minute
+	poolCfg.MaxConnLifetime = 30 * time.Minute
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, err
@@ -69,6 +80,7 @@ func Connect(ctx context.Context, cfg config.Config) (*Store, error) {
 		}
 		return nil, fmt.Errorf("another TokenLibrary server already owns this database")
 	}
+	s.lastPing = time.Now()
 	raw, err := os.ReadFile(cfg.SchemaPath)
 	if err != nil {
 		s.Close()
@@ -106,6 +118,7 @@ func (s *Store) Close() {
 	if s.singleton != nil {
 		s.singleton.Release()
 		s.singleton = nil
+		s.lastPing = time.Time{}
 	}
 	s.singletonMu.Unlock()
 	s.Pool.Close()
@@ -180,29 +193,48 @@ func (s *Store) ensureLibrary(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) Ready(ctx context.Context) (maintenance bool, err error) {
+func (s *Store) checkSingleton(ctx context.Context, forcePing bool) error {
 	s.singletonMu.Lock()
-	if s.singleton != nil {
-		err = s.singleton.Conn().Ping(ctx)
-	} else {
-		err = fmt.Errorf("single instance lock unavailable")
+	defer s.singletonMu.Unlock()
+	if s.singleton == nil {
+		return fmt.Errorf("single instance lock unavailable")
 	}
-	s.singletonMu.Unlock()
-	if err != nil {
-		return false, err
+	now := time.Now()
+	if !forcePing && !s.lastPing.IsZero() && now.Sub(s.lastPing) < singletonPingTTL {
+		return nil
 	}
-	if err := s.Pool.Ping(ctx); err != nil {
+	if err := s.singleton.Conn().Ping(ctx); err != nil {
+		s.lastPing = time.Time{}
+		return err
+	}
+	s.lastPing = now
+	return nil
+}
+
+// Ready verifies singleton ownership, schema fingerprint, and maintenance state.
+// Singleton pings are throttled over a short window to avoid serializing requests.
+func (s *Store) Ready(ctx context.Context) (maintenance bool, err error) {
+	return s.ready(ctx, false)
+}
+
+// ReadyFresh forces an active singleton ping; used by the /health/ready endpoint.
+func (s *Store) ReadyFresh(ctx context.Context) (maintenance bool, err error) {
+	return s.ready(ctx, true)
+}
+
+func (s *Store) ready(ctx context.Context, forcePing bool) (maintenance bool, err error) {
+	if err := s.checkSingleton(ctx, forcePing); err != nil {
 		return false, err
 	}
 	var fp string
-	if err := s.Pool.QueryRow(ctx, `SELECT fingerprint FROM schema_info LIMIT 1`).Scan(&fp); err != nil {
+	err = s.Pool.QueryRow(ctx, `SELECT (SELECT fingerprint FROM schema_info LIMIT 1), maintenance FROM libraries WHERE id=$1`, s.LibID).Scan(&fp, &maintenance)
+	if err != nil {
 		return false, err
 	}
 	if fp != s.FP {
 		return false, fmt.Errorf("schema mismatch")
 	}
-	err = s.Pool.QueryRow(ctx, `SELECT maintenance FROM libraries WHERE id=$1`, s.LibID).Scan(&maintenance)
-	return maintenance, err
+	return maintenance, nil
 }
 
 func (s *Store) SetMaintenance(ctx context.Context, on bool) error {

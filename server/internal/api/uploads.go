@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,13 @@ import (
 )
 
 const uploadChunkSize = 1048576
+
+var copyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 64*1024)
+		return &buf
+	},
+}
 
 func (s *Server) writeGuard(c *gin.Context) {
 	if !s.S.Writes.TryRLock() {
@@ -342,6 +350,13 @@ func (s *Server) completeUpload(c *gin.Context) {
 		return
 	}
 	hash := sha256.New()
+	var pdfScan pdfcheck.Scanner
+	dstWriter := io.MultiWriter(f, hash)
+	if u.Mime == "application/pdf" {
+		dstWriter = io.MultiWriter(f, hash, &pdfScan)
+	}
+	bufPtr := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufPtr)
 	written := int64(0)
 	for _, path := range paths {
 		if err = c.Request.Context().Err(); err != nil {
@@ -352,7 +367,7 @@ func (s *Server) completeUpload(c *gin.Context) {
 			c.JSON(422, errBody(c, "VALIDATION", "missing chunk file", false))
 			return
 		}
-		n, err := io.Copy(io.MultiWriter(f, hash), part)
+		n, err := io.CopyBuffer(dstWriter, part, *bufPtr)
 		part.Close()
 		written += n
 		if err != nil {
@@ -376,15 +391,7 @@ func (s *Server) completeUpload(c *gin.Context) {
 		c.JSON(500, errBody(c, "INTERNAL", "blob publish", false))
 		return
 	}
-	passwordRequired := false
-	if u.Mime == "application/pdf" {
-		published, err := os.ReadFile(dst)
-		if err != nil {
-			c.JSON(500, errBody(c, "INTERNAL", "blob read", false))
-			return
-		}
-		passwordRequired = pdfcheck.Classify(published).PasswordRequired
-	}
+	passwordRequired := u.Mime == "application/pdf" && pdfScan.Result().PasswordRequired
 	if _, err = tx.Exec(c, `UPDATE blobs SET state='ready', password_required=$2 WHERE id=$1`, u.Blob, passwordRequired); err != nil {
 		c.JSON(500, errBody(c, "INTERNAL", "blob record", false))
 		return
@@ -415,22 +422,13 @@ func (s *Server) repairBlob(c *gin.Context) {
 		c.JSON(404, errBody(c, "NOT_FOUND", "blob", false))
 		return
 	}
+	if state != "unavailable" {
+		c.JSON(409, errBody(c, "CONFLICT", "blob is not unavailable", false))
+		return
+	}
 	limit := size + 1
 	if limit < 1 || limit > 50_000_001 {
 		limit = 50_000_001
-	}
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, limit))
-	if err != nil {
-		c.JSON(400, errBody(c, "VALIDATION", "body", false))
-		return
-	}
-	if err = blobrepair.Accept(state, hash, size, body); err != nil {
-		if errors.Is(err, blobrepair.ErrNotRepairable) {
-			c.JSON(409, errBody(c, "CONFLICT", "blob is not unavailable", false))
-			return
-		}
-		c.JSON(422, errBody(c, "HASH_MISMATCH", "repair bytes do not match the original blob", false))
-		return
 	}
 	dst := store.BlobPath(s.Cfg.DataRoot, id)
 	if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
@@ -443,15 +441,33 @@ func (s *Server) repairBlob(c *gin.Context) {
 		return
 	}
 	defer os.Remove(tmp.Name())
-	if err = tmp.Chmod(0640); err == nil {
-		_, err = tmp.Write(body)
+	if err = tmp.Chmod(0640); err != nil {
+		tmp.Close()
+		c.JSON(500, errBody(c, "INTERNAL", "blob mode", false))
+		return
 	}
-	if err == nil {
-		err = tmp.Sync()
+	hasher := sha256.New()
+	bufPtr := copyBufPool.Get().(*[]byte)
+	written, err := io.CopyBuffer(io.MultiWriter(tmp, hasher), io.LimitReader(c.Request.Body, limit), *bufPtr)
+	copyBufPool.Put(bufPtr)
+	if err != nil {
+		tmp.Close()
+		c.JSON(400, errBody(c, "VALIDATION", "body", false))
+		return
 	}
-	closeErr := tmp.Close()
-	if err == nil {
-		err = closeErr
+	if err = blobrepair.AcceptDigest(state, hash, size, hasher.Sum(nil), written); err != nil {
+		tmp.Close()
+		if errors.Is(err, blobrepair.ErrNotRepairable) {
+			c.JSON(409, errBody(c, "CONFLICT", "blob is not unavailable", false))
+			return
+		}
+		c.JSON(422, errBody(c, "HASH_MISMATCH", "repair bytes do not match the original blob", false))
+		return
+	}
+	if err = tmp.Sync(); err == nil {
+		err = tmp.Close()
+	} else {
+		_ = tmp.Close()
 	}
 	if err == nil {
 		err = os.Rename(tmp.Name(), dst)

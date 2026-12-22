@@ -94,8 +94,10 @@ func (e *Engine) Apply(ctx context.Context, env Envelope, principal string, inpu
 		return OpResult{HTTP: 503, ErrorCode: "BUSY", Retryable: true}, ErrBusy
 	}
 	defer e.S.Writes.RUnlock()
-	if _, err := e.S.Ready(ctx); err != nil {
+	if maint, err := e.S.Ready(ctx); err != nil {
 		return OpResult{HTTP: 503, ErrorCode: "UNAVAILABLE", Retryable: true}, err
+	} else if maint {
+		return OpResult{HTTP: 503, ErrorCode: "MAINTENANCE", ErrorMessage: "cloud writes paused", Retryable: true}, ErrMaintenance
 	}
 	if env.ProtocolVersion != 1 {
 		return OpResult{HTTP: 426, ErrorCode: "PROTOCOL_UNSUPPORTED", ErrorMessage: "protocolVersion=1 required"}, ErrProtocol
@@ -169,9 +171,11 @@ func (e *Engine) Apply(ctx context.Context, env Envelope, principal string, inpu
 	res.Epoch = epoch
 	res.OperationID = opID
 	res.ReceiptHash = hex.EncodeToString(inputHash[:])
-	res.Snapshot, err = e.LoadPublic(ctx, tx, objID)
-	if err != nil {
-		return OpResult{HTTP: 500, ErrorCode: "INTERNAL"}, err
+	if res.Snapshot == nil {
+		res.Snapshot, err = e.LoadPublic(ctx, tx, objID)
+		if err != nil {
+			return OpResult{HTTP: 500, ErrorCode: "INTERNAL"}, err
+		}
 	}
 	body, _ := json.Marshal(res)
 	confJSON, _ := json.Marshal(res.ConflictIDs)
@@ -253,10 +257,11 @@ func (e *Engine) create(ctx context.Context, tx pgx.Tx, env Envelope, opID, objI
 	if err := e.insertObject(ctx, tx, objID, kind, parent, name, 1, "active", newSeq, snap, b, h[:], opID, epoch, nil); err != nil {
 		return OpResult{HTTP: 500}, err
 	}
-	if err := e.writeChange(ctx, tx, epoch, newSeq, objID, 1, nil); err != nil {
+	pub, err := e.writeChange(ctx, tx, epoch, newSeq, objID, 1, nil)
+	if err != nil {
 		return OpResult{HTTP: 500}, err
 	}
-	return OpResult{HTTP: 201, Status: "committed", ObjectID: objID, Revision: 1, ChangeSeq: newSeq, FinalName: name, ParentID: parent}, nil
+	return OpResult{HTTP: 201, Status: "committed", ObjectID: objID, Revision: 1, ChangeSeq: newSeq, FinalName: name, ParentID: parent, Snapshot: pub}, nil
 }
 
 func (e *Engine) update(ctx context.Context, tx pgx.Tx, env Envelope, opID, objID, epoch uuid.UUID, seq int64) (OpResult, error) {
@@ -360,10 +365,11 @@ func (e *Engine) update(ctx context.Context, tx pgx.Tx, env Envelope, opID, objI
 			return OpResult{HTTP: 500}, err
 		}
 		newSeq := seq + 1
-		if err := e.writeChange(ctx, tx, epoch, newSeq, objID, obj.Revision, &cid); err != nil {
+		pub, err := e.writeChange(ctx, tx, epoch, newSeq, objID, obj.Revision, &cid)
+		if err != nil {
 			return OpResult{HTTP: 500}, err
 		}
-		return OpResult{HTTP: 200, Status: "conflict", ObjectID: objID, Revision: obj.Revision, ChangeSeq: newSeq, ConflictIDs: []uuid.UUID{cid}}, nil
+		return OpResult{HTTP: 200, Status: "conflict", ObjectID: objID, Revision: obj.Revision, ChangeSeq: newSeq, ConflictIDs: []uuid.UUID{cid}, Snapshot: pub}, nil
 	}
 	merged := mr.Merged
 	bindAnnotations(merged, baseSnap["pdfBlobId"])
@@ -418,10 +424,11 @@ func (e *Engine) update(ctx context.Context, tx pgx.Tx, env Envelope, opID, objI
 	if err := e.updateObject(ctx, tx, objID, name, parent, newRev, state, newSeq, merged, nb, nh[:], opID, epoch, obj.Revision); err != nil {
 		return OpResult{HTTP: 500, ErrorCode: "INTERNAL", ErrorMessage: "upd:" + err.Error()}, err
 	}
-	if err := e.writeChange(ctx, tx, epoch, newSeq, objID, newRev, nil); err != nil {
+	pub, err := e.writeChange(ctx, tx, epoch, newSeq, objID, newRev, nil)
+	if err != nil {
 		return OpResult{HTTP: 500, ErrorCode: "INTERNAL", ErrorMessage: "chg:" + err.Error()}, err
 	}
-	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: newRev, ChangeSeq: newSeq, FinalName: name, ParentID: parent}, nil
+	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: newRev, ChangeSeq: newSeq, FinalName: name, ParentID: parent, Snapshot: pub}, nil
 }
 
 func (e *Engine) trash(ctx context.Context, tx pgx.Tx, env Envelope, opID, objID, epoch uuid.UUID, seq int64) (OpResult, error) {
@@ -474,10 +481,11 @@ func (e *Engine) trash(ctx context.Context, tx pgx.Tx, env Envelope, opID, objID
 			return OpResult{HTTP: 500}, err
 		}
 	}
-	if err = e.writeChanges(ctx, tx, epoch, newSeq, append(changed, ids...), nil); err != nil {
+	pubs, err := e.writeChanges(ctx, tx, epoch, newSeq, append(changed, ids...), nil)
+	if err != nil {
 		return OpResult{HTTP: 500}, err
 	}
-	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: obj.Revision + 1, ChangeSeq: newSeq}, nil
+	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: obj.Revision + 1, ChangeSeq: newSeq, Snapshot: pubs[objID]}, nil
 }
 
 func (e *Engine) rehomeTopicChildren(ctx context.Context, tx pgx.Tx, topic objectRow, opID, epoch uuid.UUID, seq int64) ([]uuid.UUID, error) {
@@ -611,10 +619,11 @@ func (e *Engine) restore(ctx context.Context, tx pgx.Tx, env Envelope, opID, obj
 			return OpResult{HTTP: 500}, err
 		}
 	}
-	if err = e.writeChanges(ctx, tx, epoch, newSeq, ids, nil); err != nil {
+	pubs, err := e.writeChanges(ctx, tx, epoch, newSeq, ids, nil)
+	if err != nil {
 		return OpResult{HTTP: 500}, err
 	}
-	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: obj.Revision + 1, ChangeSeq: newSeq, FinalName: name, ParentID: parent}, nil
+	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: obj.Revision + 1, ChangeSeq: newSeq, FinalName: name, ParentID: parent, Snapshot: pubs[objID]}, nil
 }
 
 func (e *Engine) resolve(ctx context.Context, tx pgx.Tx, env Envelope, opID, objID, epoch uuid.UUID, seq int64) (OpResult, error) {
@@ -684,10 +693,11 @@ func (e *Engine) resolve(ctx context.Context, tx pgx.Tx, env Envelope, opID, obj
 			return OpResult{HTTP: 500}, err
 		}
 	}
-	if err = e.writeChange(ctx, tx, epoch, seq+1, objID, obj.Revision+1, nil); err != nil {
+	pub, err := e.writeChange(ctx, tx, epoch, seq+1, objID, obj.Revision+1, nil)
+	if err != nil {
 		return OpResult{HTTP: 500}, err
 	}
-	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: obj.Revision + 1, ChangeSeq: seq + 1}, nil
+	return OpResult{HTTP: 200, Status: "committed", ObjectID: objID, Revision: obj.Revision + 1, ChangeSeq: seq + 1, Snapshot: pub}, nil
 }
 
 type objectRow struct {
@@ -708,12 +718,13 @@ func (e *Engine) loadObject(ctx context.Context, tx pgx.Tx, id uuid.UUID) (objec
 	var o objectRow
 	var parent *uuid.UUID
 	var orig *uuid.UUID
-	var md *string
-	var pdf *uuid.UUID
 	var metadata []byte
-	err := tx.QueryRow(ctx, `SELECT o.id, o.kind, o.parent_id, o.name, o.revision, o.state, o.purge_at, o.original_parent_id, d.markdown_source, d.pdf_blob_id, o.metadata, o.trash_batch_id
-		FROM objects o LEFT JOIN documents d ON d.object_id=o.id WHERE o.id=$1 AND o.library_id=$2`, id, e.S.LibID).
-		Scan(&o.ID, &o.Kind, &parent, &o.Name, &o.Revision, &o.State, &o.PurgeAt, &orig, &md, &pdf, &metadata, &o.TrashBatch)
+	var revBytes []byte
+	err := tx.QueryRow(ctx, `SELECT o.id, o.kind, o.parent_id, o.name, o.revision, o.state, o.purge_at, o.original_parent_id, o.metadata, o.trash_batch_id, r.snapshot_bytes
+		FROM objects o
+		LEFT JOIN revisions r ON r.library_id=o.library_id AND r.epoch=$3 AND r.object_id=o.id AND r.revision=o.revision
+		WHERE o.id=$1 AND o.library_id=$2`, id, e.S.LibID, e.S.Epoch).
+		Scan(&o.ID, &o.Kind, &parent, &o.Name, &o.Revision, &o.State, &o.PurgeAt, &orig, &metadata, &o.TrashBatch, &revBytes)
 	if err != nil {
 		return o, err
 	}
@@ -727,20 +738,23 @@ func (e *Engine) loadObject(ctx context.Context, tx pgx.Tx, id uuid.UUID) (objec
 	if err != nil {
 		return o, err
 	}
-	o.Snapshot = snapshotFromDesired(o.Kind, o.Name, o.Parent, map[string]any{
-		"markdownSource": nilIfEmpty(md),
-		"pdfBlobId":      uuidStr(pdf),
-	}, o.State)
-	if o.Kind == "pdf" {
-		o.Snapshot["annotations"] = e.loadAnns(ctx, tx, id)
+	if len(revBytes) > 0 {
+		if m, perr := canon.Parse(revBytes); perr == nil {
+			o.Snapshot = m
+		}
 	}
-	if o.Revision > 0 {
-		var b []byte
-		if err := tx.QueryRow(ctx, `SELECT snapshot_bytes FROM revisions WHERE library_id=$1 AND epoch=$2 AND object_id=$3 AND revision=$4`,
-			e.S.LibID, e.S.Epoch, id, o.Revision).Scan(&b); err == nil {
-			if m, err := canon.Parse(b); err == nil {
-				o.Snapshot = m
-			}
+	if o.Snapshot == nil {
+		var md *string
+		var pdf *uuid.UUID
+		if o.Kind == "md" || o.Kind == "pdf" {
+			_ = tx.QueryRow(ctx, `SELECT markdown_source, pdf_blob_id FROM documents WHERE object_id=$1`, id).Scan(&md, &pdf)
+		}
+		o.Snapshot = snapshotFromDesired(o.Kind, o.Name, o.Parent, map[string]any{
+			"markdownSource": nilIfEmpty(md),
+			"pdfBlobId":      uuidStr(pdf),
+		}, o.State)
+		if o.Kind == "pdf" {
+			o.Snapshot["annotations"] = e.loadAnns(ctx, tx, id)
 		}
 	}
 	o.Snapshot["metadata"] = o.Metadata
@@ -831,12 +845,9 @@ func (e *Engine) insertObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind
 	if parent != uuid.Nil {
 		parentArg = parent
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO objects(id, library_id, kind, parent_id, name, name_key, revision, state, updated_seq)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, e.S.LibID, kind, parentArg, name, names.NameKey(name), rev, state, seq); err != nil {
-		return err
-	}
 	metadata, _ := json.Marshal(snap["metadata"])
-	if _, err := tx.Exec(ctx, `UPDATE objects SET metadata=$2::jsonb WHERE id=$1`, id, string(metadata)); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO objects(id, library_id, kind, parent_id, name, name_key, revision, state, updated_seq, metadata)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`, id, e.S.LibID, kind, parentArg, name, names.NameKey(name), rev, state, seq, string(metadata)); err != nil {
 		return err
 	}
 	if err := e.setBlobRefs(ctx, tx, "object", id, snap); err != nil {
@@ -860,15 +871,14 @@ func (e *Engine) insertObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind
 		if _, err := tx.Exec(ctx, `INSERT INTO documents(object_id, markdown_source, pdf_blob_id) VALUES ($1,$2,$3)`, id, md, pdf); err != nil {
 			return err
 		}
-		if err := e.replaceAnns(ctx, tx, id, snap["annotations"]); err != nil {
-			return err
+		if kind == "pdf" {
+			if err := e.replaceAnns(ctx, tx, id, snap["annotations"]); err != nil {
+				return err
+			}
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO revisions(library_id, epoch, object_id, revision, snapshot_hash, snapshot_bytes, previous_revision, source_operation_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, e.S.LibID, epoch, id, rev, hash, bytes, prev, op); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE libraries SET change_seq=$1 WHERE id=$2`, seq, e.S.LibID)
+	_, err := tx.Exec(ctx, `INSERT INTO revisions(library_id, epoch, object_id, revision, snapshot_hash, snapshot_bytes, previous_revision, source_operation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, e.S.LibID, epoch, id, rev, hash, bytes, prev, op)
 	return err
 }
 
@@ -877,12 +887,9 @@ func (e *Engine) updateObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, name
 	if parent != uuid.Nil {
 		parentArg = parent
 	}
-	if _, err := tx.Exec(ctx, `UPDATE objects SET name=$2, name_key=$3, parent_id=$4, revision=$5, state=$6, updated_seq=$7 WHERE id=$1`,
-		id, name, names.NameKey(name), parentArg, rev, state, seq); err != nil {
-		return err
-	}
 	metadata, _ := json.Marshal(snap["metadata"])
-	if _, err := tx.Exec(ctx, `UPDATE objects SET metadata=$2::jsonb WHERE id=$1`, id, string(metadata)); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE objects SET name=$2, name_key=$3, parent_id=$4, revision=$5, state=$6, updated_seq=$7, metadata=$8::jsonb WHERE id=$1`,
+		id, name, names.NameKey(name), parentArg, rev, state, seq, string(metadata)); err != nil {
 		return err
 	}
 	if err := e.setBlobRefs(ctx, tx, "object", id, snap); err != nil {
@@ -908,14 +915,13 @@ func (e *Engine) updateObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, name
 			return fmt.Errorf("update pdf blob: %w", err)
 		}
 	}
-	if err := e.replaceAnns(ctx, tx, id, snap["annotations"]); err != nil {
-		return fmt.Errorf("annotations: %w", err)
+	if snap["kind"] == "pdf" {
+		if err := e.replaceAnns(ctx, tx, id, snap["annotations"]); err != nil {
+			return fmt.Errorf("annotations: %w", err)
+		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO revisions(library_id, epoch, object_id, revision, snapshot_hash, snapshot_bytes, previous_revision, source_operation_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, e.S.LibID, epoch, id, rev, hash, bytes, prev, op); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE libraries SET change_seq=$1 WHERE id=$2`, seq, e.S.LibID)
+	_, err := tx.Exec(ctx, `INSERT INTO revisions(library_id, epoch, object_id, revision, snapshot_hash, snapshot_bytes, previous_revision, source_operation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, e.S.LibID, epoch, id, rev, hash, bytes, prev, op)
 	return err
 }
 
@@ -927,6 +933,10 @@ func (e *Engine) replaceAnns(ctx context.Context, tx pgx.Tx, doc uuid.UUID, raw 
 	if _, err := tx.Exec(ctx, `DELETE FROM annotations WHERE document_id=$1`, doc); err != nil {
 		return err
 	}
+	if len(arr) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
 	for _, a := range arr {
 		m, _ := a.(map[string]any)
 		if m == nil {
@@ -961,25 +971,39 @@ func (e *Engine) replaceAnns(ctx context.Context, tx pgx.Tx, doc uuid.UUID, raw 
 				pdf = &u
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO annotations(id, document_id, pdf_blob_id, type, page_index, geometry, color, text, placement_state)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, doc, pdf, typ, page, geom, color, text, place); err != nil {
+		batch.Queue(`INSERT INTO annotations(id, document_id, pdf_blob_id, type, page_index, geometry, color, text, placement_state)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, doc, pdf, typ, page, geom, color, text, place)
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	br := tx.SendBatch(ctx, batch)
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
 			return err
 		}
 	}
-	return nil
+	return br.Close()
 }
 
-func (e *Engine) writeChange(ctx context.Context, tx pgx.Tx, epoch uuid.UUID, seq int64, obj uuid.UUID, rev int64, conflict *uuid.UUID) error {
-	return e.writeChanges(ctx, tx, epoch, seq, []uuid.UUID{obj}, conflict)
+func (e *Engine) writeChange(ctx context.Context, tx pgx.Tx, epoch uuid.UUID, seq int64, obj uuid.UUID, rev int64, conflict *uuid.UUID) (map[string]any, error) {
+	pubs, err := e.writeChanges(ctx, tx, epoch, seq, []uuid.UUID{obj}, conflict)
+	if err != nil {
+		return nil, err
+	}
+	return pubs[obj], nil
 }
 
-func (e *Engine) writeChanges(ctx context.Context, tx pgx.Tx, epoch uuid.UUID, seq int64, ids []uuid.UUID, conflict *uuid.UUID) error {
-	items := []any{}
+func (e *Engine) writeChanges(ctx context.Context, tx pgx.Tx, epoch uuid.UUID, seq int64, ids []uuid.UUID, conflict *uuid.UUID) (map[uuid.UUID]map[string]any, error) {
+	items := make([]any, 0, len(ids))
+	pubs := make(map[uuid.UUID]map[string]any, len(ids))
 	for _, id := range ids {
 		snap, err := e.LoadPublic(ctx, tx, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		pubs[id] = snap
 		items = append(items, map[string]any{"id": id.String(), "revision": snap["revision"], "snapshot": snap})
 	}
 	man := map[string]any{"objects": items, "deletedIds": []string{}}
@@ -988,13 +1012,15 @@ func (e *Engine) writeChanges(ctx context.Context, tx pgx.Tx, epoch uuid.UUID, s
 	}
 	b, err := json.Marshal(man)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO changes(library_id,epoch,seq,event_manifest) VALUES($1,$2,$3,$4::jsonb)`, e.S.LibID, epoch, seq, string(b)); err != nil {
-		return err
+		return nil, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE libraries SET change_seq=$1 WHERE id=$2 AND change_seq<$1`, seq, e.S.LibID)
-	return err
+	if _, err = tx.Exec(ctx, `UPDATE libraries SET change_seq=$1 WHERE id=$2 AND change_seq<$1`, seq, e.S.LibID); err != nil {
+		return nil, err
+	}
+	return pubs, nil
 }
 
 func (e *Engine) parentOf(env Envelope) uuid.UUID {

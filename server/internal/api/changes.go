@@ -20,6 +20,27 @@ func (s *Server) changes(c *gin.Context) {
 		c.JSON(409, errBody(c, "EPOCH_CHANGED", "epoch", false))
 		return
 	}
+	// Fast path for idle polling: avoid opening a RepeatableRead transaction
+	// and scanning changes/tombstones when the client is already at latestSeq.
+	var quickLatest int64
+	if err := s.S.Pool.QueryRow(c, `SELECT change_seq FROM libraries WHERE id=$1`, s.S.LibID).Scan(&quickLatest); err != nil {
+		c.JSON(503, errBody(c, "UNAVAILABLE", "database", true))
+		return
+	}
+	if after > quickLatest {
+		c.JSON(409, errBody(c, "CURSOR_INVALID", "start a new snapshot", false))
+		return
+	}
+	if after == quickLatest {
+		c.JSON(200, gin.H{"data": gin.H{
+			"changes":    []gin.H{},
+			"nextCursor": strconv.FormatInt(quickLatest, 10),
+			"hasMore":    false,
+			"latestSeq":  strconv.FormatInt(quickLatest, 10),
+			"epoch":      s.S.Epoch.String(),
+		}, "requestId": reqID(c)})
+		return
+	}
 	tx, err := s.S.Pool.BeginTx(c, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		c.JSON(503, errBody(c, "UNAVAILABLE", "database", true))
@@ -77,6 +98,54 @@ func (s *Server) changes(c *gin.Context) {
 	if more {
 		events = events[:limit]
 	}
+	// Batch-load purge_at for all referenced objects in this page to avoid N+1 queries.
+	refSet := make(map[uuid.UUID]struct{})
+	refIDs := make([]uuid.UUID, 0)
+	for _, ev := range events {
+		listed, ok := ev.manifest["objects"].([]any)
+		if !ok {
+			continue
+		}
+		for _, raw := range listed {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, err := uuid.Parse(stringValue(item["id"]))
+			if err != nil {
+				c.JSON(500, errBody(c, "INTERNAL", "object reference", false))
+				return
+			}
+			if _, exists := refSet[id]; !exists {
+				refSet[id] = struct{}{}
+				refIDs = append(refIDs, id)
+			}
+		}
+	}
+	purgeByID := make(map[uuid.UUID]*time.Time, len(refIDs))
+	if len(refIDs) > 0 {
+		pRows, err := tx.Query(c, `SELECT id, purge_at FROM objects WHERE library_id=$1 AND id = ANY($2)`, s.S.LibID, refIDs)
+		if err != nil {
+			c.JSON(503, errBody(c, "UNAVAILABLE", "object", true))
+			return
+		}
+		for pRows.Next() {
+			var oid uuid.UUID
+			var pa *time.Time
+			if err = pRows.Scan(&oid, &pa); err != nil {
+				pRows.Close()
+				c.JSON(500, errBody(c, "INTERNAL", "object", false))
+				return
+			}
+			purgeByID[oid] = pa
+		}
+		pRows.Close()
+		if err = pRows.Err(); err != nil {
+			c.JSON(500, errBody(c, "INTERNAL", "object", false))
+			return
+		}
+	}
+	now := time.Now()
 	items := []gin.H{}
 	next := after
 	for _, ev := range events {
@@ -95,20 +164,11 @@ func (s *Server) changes(c *gin.Context) {
 				if !ok {
 					continue
 				}
-				id, err := uuid.Parse(stringValue(item["id"]))
-				if err != nil {
-					c.JSON(500, errBody(c, "INTERNAL", "object reference", false))
-					return
-				}
-				var purgeAt *time.Time
-				err = tx.QueryRow(c, `SELECT purge_at FROM objects WHERE id=$1 AND library_id=$2`, id, s.S.LibID).Scan(&purgeAt)
-				if err == pgx.ErrNoRows || purgeAt != nil && !purgeAt.After(time.Now()) {
+				id, _ := uuid.Parse(stringValue(item["id"]))
+				purgeAt, exists := purgeByID[id]
+				if !exists || (purgeAt != nil && !purgeAt.After(now)) {
 					deleted = append(deleted, id.String())
 					continue
-				}
-				if err != nil {
-					c.JSON(503, errBody(c, "UNAVAILABLE", "object", true))
-					return
 				}
 				if _, ok := item["snapshot"].(map[string]any); !ok {
 					snap, err := s.E.LoadPublic(c, tx, id)

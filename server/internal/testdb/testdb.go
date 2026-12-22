@@ -20,7 +20,10 @@ func Start(t *testing.T) (*store.Store, config.Config) {
 	t.Helper()
 	port := freePort(t)
 	name := fmt.Sprintf("tlpg-%d", port)
-	img := "postgres:17"
+	img := os.Getenv("TEST_POSTGRES_IMAGE")
+	if img == "" {
+		img = "postgres:17"
+	}
 	cmd := exec.Command("docker", "run", "-d", "--rm", "--name", name,
 		"-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_USER=tl", "-e", "POSTGRES_DB=tl",
 		"-p", fmt.Sprintf("127.0.0.1:%d:5432", port), img)

@@ -21,4 +21,10 @@ func TestRepairRejectsMismatchedBytes(t *testing.T) {
 	if err := Accept("unavailable", sum[:], int64(len(original)), original); err != nil {
 		t.Fatal(err)
 	}
+	if err := AcceptDigest("unavailable", sum[:], int64(len(original)), sum[:], int64(len(original))); err != nil {
+		t.Fatalf("accept digest: %v", err)
+	}
+	if err := AcceptDigest("ready", sum[:], int64(len(original)), sum[:], int64(len(original))); !errors.Is(err, ErrNotRepairable) {
+		t.Fatalf("ready digest: %v", err)
+	}
 }
