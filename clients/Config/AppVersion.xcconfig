@@ -5,3 +5,7 @@ APP_BUILD = 1
 MARKETING_VERSION = $(APP_VERSION)
 CURRENT_PROJECT_VERSION = $(APP_BUILD)
 #include? "AppVersion.local.xcconfig"
+// The home Mac writes only its mDNS name and public trust anchor.
+TL_HOME_HOST =
+TL_HOME_CA =
+#include? "HomeLAN.local.xcconfig"

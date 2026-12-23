@@ -44,6 +44,7 @@ extension SyncClient {
             }
             var total = expectedSize
             var digest = expectedHash?.lowercased()
+            var descriptor: BlobDescriptor?
             var resumed = offset > 0
             while true {
                 try Task.checkCancellation()
@@ -70,6 +71,15 @@ extension SyncClient {
                     throw TransferError.hashMismatch
                 }
                 digest = hash
+                // Older servers only supply the digest and range. A server that
+                // supplies a descriptor must keep the same identity across ranges.
+                if let encoded = response.value(forHTTPHeaderField: "X-TokenLibrary-Blob") {
+                    let ref = try BlobDescriptor.response(encoded, library: self.libraryId, blob: id, hash: hash)
+                    guard ref.size <= Self.maxBlobBytes, total == nil || ref.size == total,
+                          descriptor == nil || descriptor == ref else { throw SyncFailure.invalidResponse }
+                    descriptor = ref
+                    total = ref.size
+                } else if descriptor != nil { throw SyncFailure.invalidResponse }
                 if response.statusCode == 206 {
                     guard let range = response.value(forHTTPHeaderField: "Content-Range"),
                           let count = Int64(range.split(separator: "/").last ?? ""),
@@ -107,7 +117,7 @@ extension SyncClient {
                 closed = true
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if rename(part.path, target.path) != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-                let asset = LibraryAsset(blobId: id, path: path, sha256: hash, size: total, mime: mime)
+                let asset = LibraryAsset(blobId: id, path: path, sha256: hash, size: total, mime: descriptor?.mime ?? mime)
                 try store.updateTransfer(asset, uploadId: nil, state: "complete")
                 return asset
             }

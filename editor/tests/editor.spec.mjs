@@ -719,3 +719,14 @@ test('rich source links keep the internal route and version while unsafe protoco
   await page.getByRole('button',{name:'源码',exact:true}).click();
   expect(await page.getByRole('textbox',{name:'Markdown 源码'}).inputValue()).toContain(url);
 });
+test('reduced motion keeps the reading pane and toolbar still',async ({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await load(page,'# 安静阅读');
+  const read=page.locator('button[data-mode="read"]');
+  await read.click();
+  await expect(page.locator('#preview')).toBeVisible();
+  await expect(page.locator('#preview')).toHaveCSS('animation-name','none');
+  await expect(read).toHaveCSS('transition-duration','0s');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await expect(page.locator('#preview')).toHaveCSS('animation-name',/reveal-page/);
+});

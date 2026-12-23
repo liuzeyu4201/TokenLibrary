@@ -4,6 +4,7 @@
 .env.*
 !.env.example
 clients/Config/AppVersion.local.xcconfig
+clients/Config/HomeLAN.local.xcconfig
 *.log
 *.sqlite
 *.sqlite-shm

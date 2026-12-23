@@ -13,7 +13,7 @@ public struct LibrarySearchHit: Sendable, Equatable, Identifiable {
 
 extension DocumentStore {
     /// One best matching excerpt per document; PDF page indexes are zero-based.
-    public func searchDetails(query: String, limit: Int = 100) throws -> [LibrarySearchHit] {
+    public func searchDetails(query: String, limit: Int = 100, excerptLimit: Int = .max) throws -> [LibrarySearchHit] {
         let tokens = SearchTokenizer.tokens(in: query)
         guard !tokens.isEmpty, limit > 0 else { return [] }
         let expression = tokens.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"*" }.joined(separator: " AND ")
@@ -26,11 +26,15 @@ extension DocumentStore {
                 """, arguments: [expression])
             var seen = Set<String>(), hits: [LibrarySearchHit] = []
             while let row = try rows.next() {
-                let id: String = row["object_id"], source: String = row["source"], text: String = row["text"]
+                try Task.checkCancellation()
+                let id: String = row["object_id"], source: String = row["source"]
                 guard seen.insert(id).inserted else { continue }
                 let page = source.hasPrefix("pdf:") ? Int(source.dropFirst(4)) : nil
-                hits.append(LibrarySearchHit(objectId: id, excerpt: Self.searchExcerpt(text, query: query, tokens: tokens), pageIndex: page))
-                if hits.count >= min(limit, 1_001) { break }
+                // Limit snippet work independently of result coverage. A distant
+                // match still carries its PDF page and can be opened directly.
+                let excerpt = hits.count < excerptLimit ? Self.searchExcerpt(row["text"], query: query, tokens: tokens) : ""
+                hits.append(LibrarySearchHit(objectId: id, excerpt: excerpt, pageIndex: page))
+                if hits.count >= limit { break }
             }
             return hits
         }

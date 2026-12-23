@@ -151,7 +151,7 @@ func collectBlobs(ctx context.Context, s *store.Store) error {
 		return err
 	}
 	for _, id := range ids {
-		if err = os.Remove(store.BlobPath(s.Cfg.DataRoot, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err = s.Originals.Delete(ctx, id); err != nil {
 			return fmt.Errorf("remove unreferenced blob %s: %w", id, err)
 		}
 		tx, err := s.Pool.Begin(ctx)

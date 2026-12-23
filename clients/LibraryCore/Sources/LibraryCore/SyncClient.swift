@@ -22,7 +22,7 @@ public final class SyncClient: @unchecked Sendable {
     public var deviceId: String
     public var deviceName: String
     public var platform: String
-    /// iPhone keeps the catalog only. The file is fetched when that document is opened.
+    /// On-demand clients keep the catalog and explicitly opened or downloaded media.
     public var downloadsBodies: Bool
     public var onLibraryPage: (@Sendable () -> Void)?
     public var libraryId: String?
@@ -41,12 +41,8 @@ public final class SyncClient: @unchecked Sendable {
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.platform = platform
-        #if os(iOS)
-        self.downloadsBodies = downloadsBodies ?? false
-        #else
-        self.downloadsBodies = downloadsBodies ?? true
-        #endif
-        self.session = session
+        self.downloadsBodies = downloadsBodies ?? (MediaPolicy.current(server: baseURL) == .full)
+        self.session = HomeServer.transport ?? session
         self.requestTimeout = requestTimeout.isFinite ? min(max(requestTimeout, 0.1), 60) : 15
         self.retryPolicy = retryPolicy
         self.sleep = sleep
@@ -201,7 +197,14 @@ public final class SyncClient: @unchecked Sendable {
 
     func request(path: String, method: String, auth: Bool) throws -> URLRequest {
         let origin = try ServerAddress.normalize(baseURL.absoluteString)
-        var req = URLRequest(url: origin.appendingPathComponent(path), timeoutInterval: requestTimeout)
+        let endpoint: URL
+        if let home = HomeServer.bundled {
+            guard home.permits(origin), let transport = home.transportOrigin else { throw SyncFailure.invalidAddress }
+            endpoint = transport
+        } else {
+            endpoint = origin
+        }
+        var req = URLRequest(url: endpoint.appendingPathComponent(path), timeoutInterval: requestTimeout)
         req.httpMethod = method
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")

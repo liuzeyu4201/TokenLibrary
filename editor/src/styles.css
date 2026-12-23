@@ -33,3 +33,24 @@ audio { width:min(100%,450px); }
 .milkdown .ProseMirror h1 { font-size:1.9em; line-height:1.35; }
 @media(max-width:540px) { .editor-toolbar {padding:8px;gap:4px;} button {min-height:42px;padding:6px 10px;} .milkdown .ProseMirror {padding:20px 28px 100px;} }
 @media(prefers-color-scheme:dark) { :root {--paper:#241C20;--ink:#F6EEE8;--muted:#CDB8BE;--line:#4A3C42;--accent:#E7C2CC;--toolbar:#31262B;} #error,.render-error {color:#F6EEE8;background:#4A3030;} }
+/* Keep the writing surface still while typing and during IME composition. */
+@media (prefers-reduced-motion: no-preference) {
+  .editor-toolbar button, #retry-save {
+    transition: color 140ms, background-color 180ms, border-color 180ms, transform 180ms cubic-bezier(.18,.82,.24,1);
+  }
+  .editor-toolbar button:enabled:active, #retry-save:enabled:active { transform: scale(.95); }
+  .mode-picker button { position:relative; }
+  .mode-picker button::after {
+    content:""; position:absolute; inset:auto 12px 2px; height:2px; border-radius:2px;
+    background:var(--accent); transform:scaleX(0); transform-origin:left;
+    transition:transform 280ms cubic-bezier(.18,.82,.24,1);
+  }
+  .mode-picker button[aria-pressed=true]::after { transform:scaleX(1); }
+  #format-tools, #error, .render-error { animation:reveal-tools 220ms cubic-bezier(.18,.82,.24,1); }
+  #preview { animation:reveal-page 240ms ease-out; }
+  @keyframes reveal-tools { from { opacity:0; transform:translateY(-5px); } }
+  @keyframes reveal-page { from { opacity:.35; transform:translateY(6px); } }
+}
+@media (hover:hover) and (prefers-reduced-motion: no-preference) {
+  .editor-toolbar button:enabled:hover:not(:active) { transform:translateY(-1px); }
+}

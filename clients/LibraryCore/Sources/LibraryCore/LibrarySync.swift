@@ -61,8 +61,8 @@ extension SyncClient {
         var snapshots: [DocumentSnapshot] = []
         var present = Set<String>()
         var cursor = "0"
-        // iPhone applies each catalog page immediately and never asks for file
-        // bytes here. Mac still waits until every body is stored, then commits
+        // On-demand clients apply each catalog page without requesting file
+        // bytes here. Full replicas wait until every body is stored, then commit
         // the snapshot in one transaction.
         let epochRestart = downloadsBodies ? false : (try store.prepareEpochChange(epoch))
         while true {

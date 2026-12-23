@@ -1,0 +1,11 @@
+# Compose overlay for the home Mac. Only the separate TLS listener accepts LAN traffic.
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+  app:
+    environment:
+      TOKENLIBRARY_TEST_HOOKS: "0"
+      TOKENLIBRARY_HOME_API: "1"
+    ports: !override
+      - "127.0.0.1:8080:8080"

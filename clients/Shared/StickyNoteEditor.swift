@@ -285,6 +285,7 @@ struct StickyNoteEditor: View {
 }
 
 private struct StickyCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Binding var block: NoteBlock
     var editing: Bool
     var selected: Bool
@@ -300,7 +301,7 @@ private struct StickyCard: View {
             .foregroundStyle(Color.black)
             .background(Color.white)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(cardStroke)
+            .overlay(cardStroke.animation(reduced ? nil : LibraryMotion.touch, value: selected))
             .shadow(color: .black.opacity(0.06), radius: 10, y: 3)
             .environment(\.colorScheme, .light)
             .onTapGesture(perform: onFocus)

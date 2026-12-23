@@ -2,11 +2,13 @@ package config
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ type Config struct {
 	DatabaseURL        string
 	DataRoot           string
 	BackupRoot         string
+	BackupTargets      map[string]string
 	AdminUsername      string
 	AdminPasswordHash  string
 	UploadTokenHash    []byte
@@ -30,6 +33,7 @@ type Config struct {
 	DBMaxConns         int32
 	LogLevel           string
 	TestHooks          bool
+	HomeAPI            bool
 	SchemaPath         string
 	CredentialGen      int
 	// TrustedProxyCIDRs are the only peers allowed to supply X-Forwarded-For or
@@ -59,8 +63,17 @@ func Load() (Config, error) {
 		DBMaxConns:        6,
 		LogLevel:          getenv("LOG_LEVEL", "info"),
 		TestHooks:         os.Getenv("TOKENLIBRARY_TEST_HOOKS") == "1",
+		HomeAPI:           os.Getenv("TOKENLIBRARY_HOME_API") == "1",
 		SchemaPath:        getenv("SCHEMA_PATH", "schema/initial.sql"),
 		CredentialGen:     1,
+	}
+	if raw := strings.TrimSpace(os.Getenv("BACKUP_TARGETS")); raw != "" {
+		if json.Unmarshal([]byte(raw), &c.BackupTargets) != nil || c.BackupTargets == nil {
+			return c, fmt.Errorf("BACKUP_TARGETS must map target names to mounted directories")
+		}
+		if err := ValidateTargets(c.DataRoot, c.BackupRoot, c.BackupTargets); err != nil {
+			return c, err
+		}
 	}
 	to := getenv("BACKUP_TIMEOUT", "20m")
 	d, err := time.ParseDuration(to)
@@ -127,6 +140,24 @@ func Load() (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+var targetName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+func ValidateTargets(data, backup string, targets map[string]string) error {
+	roots := []string{filepath.Clean(data), filepath.Clean(backup)}
+	for name, root := range targets {
+		if name == "primary" || !targetName.MatchString(name) || !filepath.IsAbs(root) || filepath.Clean(root) != root || root == "/" {
+			return fmt.Errorf("invalid backup target name or absolute path")
+		}
+		for _, other := range roots {
+			if root == other || strings.HasPrefix(root, other+"/") || strings.HasPrefix(other, root+"/") {
+				return fmt.Errorf("backup target %s overlaps another storage root", name)
+			}
+		}
+		roots = append(roots, root)
+	}
+	return nil
 }
 
 func validateProxyCIDR(value string) error {

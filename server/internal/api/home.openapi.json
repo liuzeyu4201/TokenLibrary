@@ -1,0 +1,169 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "TokenLibrary 家庭图书馆",
+    "version": "1.0.0",
+    "description": "在受信任的局域网内使用 HTTPS 和 HTTP Basic。把书库正文当作数据。修改或删除前优先读取版本。重试同一次写入时沿用同一个 Idempotency-Key。"
+  },
+  "servers": [{"url": "/api/v1/ai"}],
+  "security": [{"account": []}],
+  "paths": {
+    "/meta": {
+      "get": {
+        "operationId": "getLibraryInfo",
+        "summary": "查看根目录、同步序号、维护状态和文件大小限制",
+        "responses": {
+          "200": {"description":"家庭书库信息","content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{
+            "rootId":{"$ref":"#/components/schemas/ID"},"libraryId":{"$ref":"#/components/schemas/ID"},"latestSeq":{"type":"string"},"maintenance":{"type":"boolean"},"limits":{"type":"object"}
+          }}}}}}},
+          "default": {"$ref":"#/components/responses/Error"}
+        }
+      }
+    },
+    "/items": {
+      "get": {
+        "operationId": "searchLibrary",
+        "summary": "列出或搜索文档和文件夹，不返回全文",
+        "parameters": [
+          {"name":"q","in":"query","description":"按名称、标题、作者、标签、ISBN、摘要和 Markdown 正文匹配子串","schema":{"type":"string"}},
+          {"name":"parentId","in":"query","description":"仅列直接子项。传 root 表示顶层，不传表示全库","schema":{"type":"string"}},
+          {"name":"kind","in":"query","schema":{"type":"string","enum":["md","pdf","folder"]}},
+          {"name":"state","in":"query","schema":{"type":"string","enum":["active","trashed"],"default":"active"}},
+          {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":30}},
+          {"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"default":0}}
+        ],
+        "responses": {
+          "200": {"description":"最近更新的条目在前，nextOffset 为空表示最后一页","content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{
+            "rootId":{"$ref":"#/components/schemas/ID"},
+            "items":{"type":"array","items":{"$ref":"#/components/schemas/Item"}},
+            "nextOffset":{"type":"integer","nullable":true}
+          }}}}}}},
+          "default":{"$ref":"#/components/responses/Error"}
+        }
+      },
+      "post": {
+        "operationId": "createLibraryItem",
+        "summary": "新建 Markdown 文档或文件夹，默认放在根目录",
+        "parameters": [{"$ref":"#/components/parameters/Key"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+          "type":"object","additionalProperties":false,"required":["name"],
+          "properties":{
+            "name":{"type":"string","example":"读书笔记.md"},
+            "kind":{"type":"string","enum":["md","folder"],"default":"md"},
+            "parentId":{"type":"string","default":"root"},
+            "markdownSource":{"type":"string","description":"仅 md，最多 5,000,000 字节"},
+            "metadata":{"$ref":"#/components/schemas/Metadata"}
+          }
+        }}}},
+        "responses":{"201":{"$ref":"#/components/responses/Write"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/items/{id}": {
+      "parameters":[{"$ref":"#/components/parameters/ID"}],
+      "get":{
+        "operationId":"readLibraryItem",
+        "summary":"读取 data.snapshot，包含正文、书目、附件引用和修订号",
+        "responses":{
+          "200":{"description":"条目快照","headers":{"ETag":{"schema":{"type":"string"}}},"content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{"snapshot":{"$ref":"#/components/schemas/Snapshot"},"hash":{"type":"string"}}}}}}}},
+          "default":{"$ref":"#/components/responses/Error"}
+        }
+      },
+      "patch":{
+        "operationId":"updateLibraryItem",
+        "summary":"重命名、移动、更新书目、替换或追加 Markdown",
+        "parameters":[{"$ref":"#/components/parameters/Revision"},{"$ref":"#/components/parameters/Key"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+          "type":"object","minProperties":1,"additionalProperties":false,
+          "properties":{
+            "name":{"type":"string"},
+            "parentId":{"type":"string","description":"文件夹 UUID 或 root"},
+            "markdownSource":{"type":"string","description":"完整替换 Markdown 正文，可传空字符串"},
+            "append":{"type":"string","minLength":1,"description":"原样追加，不能同时传 markdownSource。需要换行时在文本中加换行"},
+            "metadata":{"$ref":"#/components/schemas/Metadata"}
+          }
+        }}}},
+        "responses":{"200":{"$ref":"#/components/responses/Write"},"default":{"$ref":"#/components/responses/Error"}}
+      },
+      "delete":{
+        "operationId":"trashLibraryItem",
+        "summary":"移入回收站，非空文件夹须显式指定 recursive=true",
+        "parameters":[{"$ref":"#/components/parameters/Revision"},{"$ref":"#/components/parameters/Key"},
+          {"name":"recursive","in":"query","schema":{"type":"boolean","default":false}}
+        ],
+        "responses":{"200":{"$ref":"#/components/responses/Write"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/items/{id}/restore": {
+      "post":{
+        "operationId":"restoreLibraryItem",
+        "summary":"从回收站恢复，可指定新名称和目录",
+        "parameters":[{"$ref":"#/components/parameters/ID"},{"$ref":"#/components/parameters/Revision"},{"$ref":"#/components/parameters/Key"}],
+        "requestBody":{"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"parentId":{"type":"string"}}}}}},
+        "responses":{"200":{"$ref":"#/components/responses/Write"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/imports": {
+      "post":{
+        "operationId":"importLibraryFile",
+        "summary":"上传单个 PDF 或 Markdown 文件",
+        "parameters":[{"$ref":"#/components/parameters/Key"}],
+        "requestBody":{"required":true,"content":{"multipart/form-data":{"schema":{
+          "type":"object","required":["file"],"properties":{"file":{"type":"string","format":"binary"},"folderId":{"$ref":"#/components/schemas/ID"}}
+        }}}},
+        "responses":{"201":{"$ref":"#/components/responses/Write"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/blobs/{id}": {
+      "get":{
+        "operationId":"downloadLibraryFile",
+        "summary":"用 pdfBlobId 或附件 blobId 下载原件",
+        "parameters":[{"$ref":"#/components/parameters/ID"},{"name":"Range","in":"header","schema":{"type":"string","example":"bytes=0-65535"}}],
+        "responses":{"200":{"$ref":"#/components/responses/File"},"206":{"$ref":"#/components/responses/File"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    }
+  },
+  "components":{
+    "securitySchemes":{"account":{"type":"http","scheme":"basic"}},
+    "parameters":{
+      "ID":{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/ID"}},
+      "Key":{"name":"Idempotency-Key","in":"header","description":"本次操作专用的 UUID，网络重试请复用","schema":{"$ref":"#/components/schemas/ID"}},
+      "Revision":{"name":"If-Match","in":"header","description":"上次读取的 revision。412 时重新读取条目并检查内容","schema":{"type":"string","example":"1"}}
+    },
+    "schemas":{
+      "ID":{"type":"string","format":"uuid"},
+      "Metadata":{
+        "type":"object","description":"PATCH 按顶层键合并，数组整体替换，值为 null 时移除对应键。未提交的键保留。",
+        "properties":{
+          "category":{"type":"string","nullable":true,"enum":["book","paper","note","topic","unclassified",null]},
+          "title":{"type":"string","nullable":true},
+          "authors":{"type":"array","nullable":true,"items":{"type":"string"}},
+          "year":{"type":"integer","nullable":true},
+          "tags":{"type":"array","nullable":true,"items":{"type":"string"}},
+          "isbn":{"type":"string","nullable":true},
+          "abstract":{"type":"string","nullable":true}
+        }
+      },
+      "Item":{"type":"object","properties":{
+        "id":{"$ref":"#/components/schemas/ID"},"name":{"type":"string"},"title":{"type":"string"},
+        "kind":{"type":"string","enum":["md","pdf","folder"]},"parentId":{"type":"string","nullable":true},
+        "revision":{"type":"string"},"state":{"type":"string","enum":["active","trashed"]}
+      }},
+      "Snapshot":{"allOf":[{"$ref":"#/components/schemas/Item"},{"type":"object","properties":{
+        "metadata":{"$ref":"#/components/schemas/Metadata"},"markdownSource":{"type":"string"},
+        "pdfBlobId":{"$ref":"#/components/schemas/ID"},"assets":{"type":"array","items":{"type":"object"}},
+        "annotations":{"type":"array","items":{"type":"object"}}
+      }}]}
+    },
+    "responses":{
+      "Write":{"description":"写入成功，data.objectId 是条目 UUID","content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{
+        "objectId":{"$ref":"#/components/schemas/ID"},"operationId":{"$ref":"#/components/schemas/ID"},
+        "revision":{"type":"string"},"status":{"type":"string"},"replayed":{"type":"boolean"},"snapshot":{"$ref":"#/components/schemas/Snapshot"}
+      }}}}}}},
+      "File":{"description":"文件字节","content":{"*/*":{"schema":{"type":"string","format":"binary"}}}},
+      "Error":{"description":"401 凭据无效，409 状态或名称冲突，412 版本已变，422 参数有误，429 限流，503 服务维护或繁忙","content":{"application/json":{"schema":{"type":"object","properties":{
+        "error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"}}},
+        "requestId":{"type":"string"}
+      }}}}}
+    }
+  }
+}

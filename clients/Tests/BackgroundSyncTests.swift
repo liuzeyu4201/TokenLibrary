@@ -105,6 +105,39 @@ final class BackgroundSyncTests: XCTestCase {
         XCTFail("Controlled background operation did not reach its checkpoint")
     }
 
+    func testHomeBuildKeepsThePreviousWorkspaceOfflineAndSkipsCredentialRestore() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        let pending = try f.queueNote()
+        let home = try XCTUnwrap(HomeServer(info: ["TLHomeHost": "shelf.local", "TLHomeCA": "00"]))
+        let model = try AppModel(directory: f.directory, preferences: f.preferences, credentials: f.access,
+                                 homeServer: home)
+        XCTAssertEqual(model.server, "https://shelf.local:8443")
+        XCTAssertFalse(model.offlineAccess)
+        XCTAssertNil(model.client)
+        model.useOffline()
+        XCTAssertTrue(model.offlineAccess)
+        XCTAssertEqual(model.store.root, f.store.root)
+        XCTAssertEqual(try model.store.pending(), pending)
+        let result = await AppModel.synchronizeInBackground(directory: f.directory, preferences: f.preferences,
+            credentials: f.access, credentialWait: .milliseconds(10), homeServer: home)
+        XCTAssertEqual(result, .notConfigured)
+        let reads = await f.access.reads
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(f.probe.counts.0, 0)
+        XCTAssertEqual(f.preferences.string(forKey: "connection.server"), f.server.absoluteString)
+    }
+
+    func testPartialHomeConfigurationFailsClosed() throws {
+        XCTAssertNil(HomeServer(info: [:]))
+        let origin = try ServerAddress.normalize("https://shelf.local:8443")
+        for info in [["TLHomeHost": "shelf.local"], ["TLHomeCA": "ab"], ["TLHomeHost": "shelf.local", "TLHomeCA": "abc"]] {
+            let home = try XCTUnwrap(HomeServer(info: info))
+            XCTAssertFalse(home.permits(origin))
+            XCTAssertFalse(home.permits(try ServerAddress.normalize("https://example.org")))
+        }
+    }
+
     func testAwaitsNoninteractiveRestoreRunsExactlyOnceAndRecordsOnlyItsWorkspace() async throws {
         let f = try Fixture(); defer { f.clean() }
         let foreground = try AppModel(directory: f.directory, preferences: f.preferences, restoreSavedSession: false)

@@ -46,27 +46,20 @@ enum LibraryVerificationConfiguration {
 }
 
 private func libraryConnectedClient(url: URL, deviceId: String) -> SyncClient {
-    #if os(iOS)
-    let downloadsBodies = false
-    #else
-    let downloadsBodies = true
-    #endif
-    return SyncClient(baseURL: url, deviceId: deviceId, deviceName: DeviceIdentity.name, platform: DeviceIdentity.platform, downloadsBodies: downloadsBodies)
+    SyncClient(baseURL: url, deviceId: deviceId, deviceName: DeviceIdentity.name, platform: DeviceIdentity.platform)
 }
 
 @MainActor
 final class AppModel: ObservableObject {
-    /// Cloud library on mycloud. A previously saved address replaces it.
-    static let defaultServerAddress = "http://123.58.215.34"
-    #if os(iOS)
-    static let connectedSyncBanner = "已连接，正在同步目录…"
-    static let syncFinishedBanner = "目录已同步。打开某一本时再下载文件。"
-    static func syncIdleLine(_ at: Date) -> String { "目录已同步 · \(at.formatted(date: .omitted, time: .shortened))。文件在打开时下载。" }
-    #else
-    static let connectedSyncBanner = "已连接，正在同步资料与附件…"
-    static let syncFinishedBanner = "资料与附件已同步。"
-    static func syncIdleLine(_ at: Date) -> String { "已和服务器同步 · \(at.formatted(date: .omitted, time: .shortened))" }
-    #endif
+    static let defaultServerAddress = HomeServer.bundled?.address ?? "http://127.0.0.1:8080"
+    let homeServer: HomeServer?
+    var usesOnDemandMedia: Bool { client?.downloadsBodies == false }
+    var connectedSyncBanner: String { usesOnDemandMedia ? "已连接，正在同步目录…" : "已连接，正在同步资料与附件…" }
+    var syncFinishedBanner: String { usesOnDemandMedia ? "目录已同步。打开某一本时再下载文件。" : "资料与附件已同步。" }
+    func syncIdleLine(_ at: Date) -> String {
+        let time = at.formatted(date: .omitted, time: .shortened)
+        return usesOnDemandMedia ? "目录已同步 · \(time)。文件在打开时下载。" : "已和服务器同步 · \(time)"
+    }
     struct SourceReturnContext { let noteID:String;let sourceID:String }
     // A Debug-only isolated directory lets UI smoke tests avoid the user's library.
     private static var verificationDirectory: URL? {
@@ -129,12 +122,13 @@ final class AppModel: ObservableObject {
     @Published var query = "" { didSet { updateSearch() } }
     @Published var searchPresented = false
     @Published var searchResults:[LibrarySearchHit]=[]
-    @Published var searchTruncated=false
+    @Published private(set) var searchRevision = 0
     @Published var openDownloadError: String?
     @Published var openProgress: Double?
     private var openRun = UUID()
     @Published var searching=false
     @Published var searchCoverage:LibrarySearchCoverage?
+    private var coverageRevision: Int?
     @Published var navigationSearch=""
     private var searchTask:Task<Void,Never>?
     @Published var renameTarget: LibraryDocument?
@@ -147,6 +141,33 @@ final class AppModel: ObservableObject {
         didSet { preferences.set(currentFolder, forKey: "library.lastFolder") }
     }
     @Published var folderName = "资料库"
+    var folderPins: [String] {
+        get { preferences.stringArray(forKey: "folderPins." + store.root.standardizedFileURL.path) ?? [] }
+        set {
+            objectWillChange.send()
+            preferences.set(newValue, forKey: "folderPins." + store.root.standardizedFileURL.path)
+        }
+    }
+
+    func toggleFolderPin(_ id: String) {
+        if folderPins.contains(id) { folderPins = folderPins.filter { $0 != id } }
+        else { folderPins = [id] + folderPins }
+    }
+
+    @discardableResult
+    func visitDirectory(_ id: String) -> Bool {
+        if savedRoots.contains(id) {
+            query = ""
+            searchPresented = false
+            selectedId = nil
+            currentFolder = id
+            folderName = rootTitle(id)
+            return true
+        }
+        guard let doc = documents.first(where: { $0.id == id }) else { return false }
+        return openFolder(doc)
+    }
+
     @Published var store: DocumentStore {
         didSet {
             // Reopening the same server library during login must keep its local error.
@@ -160,6 +181,8 @@ final class AppModel: ObservableObject {
     let localStore: DocumentStore
     let sessionVault: SessionVault
     private let credentials: any SessionCredentialStore
+    let homeLogin: HomeLogin?
+    private var attemptedHomeLogin = false
     private let makeClient: @Sendable (URL, String) -> SyncClient
     @Published var isLocalWorkspace = true
     @Published var selectedPage: Int?
@@ -172,13 +195,17 @@ final class AppModel: ObservableObject {
 
     init(directory explicitDirectory:URL?=nil,preferences suppliedPreferences:UserDefaults?=nil,restoreSavedSession:Bool=true,
          credentials: (any SessionCredentialStore)? = nil,
+         homeServer: HomeServer? = HomeServer.bundled,
+         homeLogin: HomeLogin? = HomeLogin.current(),
          makeClient: @escaping @Sendable (URL, String) -> SyncClient = { libraryConnectedClient(url: $0, deviceId: $1) }) throws {
         let preferences=suppliedPreferences ?? Self.defaultPreferences
         self.preferences=preferences
         appearanceStore=AppearanceStore(defaults:preferences)
-        username=preferences.string(forKey:"connection.username") ?? "token"
+        self.homeLogin = Self.verificationDirectory == nil ? homeLogin : nil
+        username=self.homeLogin?.username ?? preferences.string(forKey:"connection.username") ?? "token"
         let savedServer=preferences.string(forKey:"connection.server") ?? ""
-        server=savedServer.isEmpty ? Self.defaultServerAddress : savedServer
+        self.homeServer = homeServer
+        server = homeServer?.address ?? (savedServer.isEmpty ? Self.defaultServerAddress : savedServer)
         deviceId=preferences.string(forKey:"connection.deviceId") ?? UUID().uuidString.lowercased()
         preferences.set(deviceId,forKey:"connection.deviceId")
         let directory = explicitDirectory ?? Self.verificationDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -213,7 +240,26 @@ final class AppModel: ObservableObject {
             }
         }
         reload()
-        if restoreSavedSession, let url = try? ServerAddress.normalize(savedServer) { restoreSession(from: url) }
+        if self.homeLogin != nil && preferences.bool(forKey: HomeLogin.signedOutKey) {
+            return
+        }
+        if restoreSavedSession, let url = try? ServerAddress.normalize(savedServer) {
+            if let homeServer, !homeServer.permits(url) {
+                // Leave the previous workspace and its pending edits intact. A new
+                // login gets a separate store, scoped by origin and library ID.
+                offlineAccess = false
+                setConnectionBanner("已切换到家庭网络。旧书库可离线查看，不会自动上传到家庭书库。")
+                tryHomeLogin()
+            } else { restoreSession(from: url) }
+        } else if restoreSavedSession { tryHomeLogin() }
+    }
+
+    private func tryHomeLogin() {
+        guard let homeLogin, !attemptedHomeLogin, !connectionBusy, session == nil,
+              !preferences.bool(forKey: HomeLogin.signedOutKey),
+              (try? connectionURL()) == homeLogin.server else { return }
+        attemptedHomeLogin = true
+        beginLogin()
     }
 
     private func cancelSessionRestore() {
@@ -234,7 +280,7 @@ final class AppModel: ObservableObject {
             guard !Task.isCancelled, self.store === originalStore, self.session == nil,
                   (try? ServerAddress.normalize(self.server)) == url else { return }
             do {
-                guard let saved = try result.get() else { return }
+                guard let saved = try result.get() else { self.tryHomeLogin(); return }
                 let workspace = try self.workspaces.store(server: url, libraryId: saved.login.libraryId)
                 try workspace.bindWorkspace(server: url.absoluteString, libraryId: saved.login.libraryId, rootId: saved.login.rootId)
                 let c = self.makeClient(url, self.deviceId); c.restoreSession(saved.login)
@@ -323,7 +369,7 @@ final class AppModel: ObservableObject {
         do {
             guard let current = try store.loadDocument(id: document.id), current.kind == .folder,
                   current.state == "active", !current.isCatalogTopic,
-                  try store.legacyLibraryInventory().rootID(for: current.id) != nil else {
+                  try (store.libraryRevisionStamp() == libraryStamp ? libraryInventory : store.legacyLibraryInventory())?.rootID(for: current.id) != nil else {
                 throw StructureEditError.invalidFolder
             }
             query = "" // Cancels debounce/in-flight results before replacing the list.
@@ -506,12 +552,14 @@ final class AppModel: ObservableObject {
                                         preferences suppliedPreferences:UserDefaults?=nil,
                                         credentials suppliedCredentials:(any SessionCredentialStore)?=nil,
                                         credentialWait:Duration = .seconds(3), timeBudget:Duration = .seconds(25),
+                                        homeServer: HomeServer? = HomeServer.bundled,
                                         makeClient:@escaping @Sendable (URL,String)->SyncClient = { libraryConnectedClient(url:$0, deviceId:$1) }) async -> BackgroundSyncOutcome {
         let preferences=suppliedPreferences ?? defaultPreferences
         guard let rawServer=preferences.string(forKey:"connection.server"),let server=try? ServerAddress.normalize(rawServer),
               let libraryID=preferences.string(forKey:"connection.libraryId"),!libraryID.isEmpty,
               let rootID=preferences.string(forKey:"connection.rootId"),!rootID.isEmpty,
               let deviceID=preferences.string(forKey:"connection.deviceId"),!deviceID.isEmpty else { return .notConfigured }
+        if let homeServer, !homeServer.permits(server) { return .notConfigured }
         let directory=explicitDirectory ?? verificationDirectory ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("TokenLibrary",isDirectory:true)
         let credentials=suppliedCredentials ?? AsyncSessionVault(vault:SessionVault(service:
@@ -562,6 +610,12 @@ final class AppModel: ObservableObject {
         banner = ""
     }
 
+    private func connectionURL() throws -> URL {
+        let url = try ServerAddress.normalize(server)
+        if let homeServer, !homeServer.permits(url) { throw SyncFailure.invalidAddress }
+        return url
+    }
+
     func testConnection() {
         guard !connectionBusy else { return }
         cancelSessionRestore()
@@ -573,14 +627,14 @@ final class AppModel: ObservableObject {
             setConnectionBanner("正在检查服务器…")
             defer { if connectionRunID == runID { connectionBusy = false; connectionRunID = nil } }
             do {
-                let url = try ServerAddress.normalize(server)
-                let readiness = try await SyncClient(baseURL: url).checkReadiness()
+                let url = try connectionURL()
+                let readiness = try await makeClient(url, deviceId).checkReadiness()
                 try Task.checkCancellation()
                 guard connectionRunID == runID else { return }
                 server = url.absoluteString
                 setConnectionBanner(readiness.maintenance
                     ? "服务器可连接，正在备份维护。可以继续本地编辑，稍后再提交。"
-                    : "服务器可连接。输入账号密码后登录。")
+                    : (homeLogin == nil ? "服务器可连接。输入账号密码后登录。" : "家庭书库可以连接。"))
             } catch is CancellationError {
                 if connectionRunID == runID { setConnectionBanner("已取消连接检查。") }
             } catch {
@@ -599,6 +653,7 @@ final class AppModel: ObservableObject {
             session = nil
             client = nil
             offlineAccess = true
+            tryHomeLogin()
         }
         connectionError = "\(failure.title)\n\(failure.message)\n\(failure.recoverySuggestion ?? "")"
         banner = ""
@@ -615,15 +670,29 @@ final class AppModel: ObservableObject {
         defer {
             if connectionRunID == runID { connectionBusy = false; connectionRunID = nil; credentialNotice = nil }
         }
-        guard !password.isEmpty else {
+        guard !password.isEmpty || homeLogin != nil else {
             connectionError = "请输入密码后登录，也可以先只在这台设备上使用。"
             return
         }
         do {
-            let url = try ServerAddress.normalize(server)
-            let enteredUsername = username
+            let url = try connectionURL()
+            let enteredUsername = homeLogin?.username ?? username
+            let secret: String
+            if let homeLogin {
+                guard homeLogin.server == url else { throw SyncFailure.invalidAddress }
+                credentialNotice = "正在从这台 Mac 的钥匙串读取登录信息…"
+                do { secret = try await homeLogin.readPassword() }
+                catch {
+                    if connectionRunID == runID { connectionError = "无法读取家庭登录信息，请解锁这台 Mac 的钥匙串后重试。" }
+                    return
+                }
+                guard !Task.isCancelled, connectionRunID == runID, originalStore === store,
+                      (try? connectionURL()) == url else { return }
+                credentialNotice = nil
+                setConnectionBanner("正在连接家庭书库…")
+            } else { secret = password }
             let c = makeClient(url, deviceId)
-            let r = try await c.login(username: enteredUsername, password: password)
+            let r = try await c.login(username: enteredUsername, password: secret)
             guard !Task.isCancelled, connectionRunID == runID, store === originalStore else {
                 Task { try? await c.logoutSession() }
                 return
@@ -659,11 +728,12 @@ final class AppModel: ObservableObject {
             preferences.set(username, forKey: "connection.username")
             preferences.set(r.libraryId, forKey: "connection.libraryId")
             preferences.set(r.rootId, forKey: "connection.rootId")
+            if homeLogin != nil { preferences.removeObject(forKey: HomeLogin.signedOutKey) }
             password = ""
             offlineAccess = true
             currentFolder = r.rootId
             folderName = "资料库"
-            setConnectionBanner(Self.connectedSyncBanner)
+            setConnectionBanner(connectedSyncBanner)
             reload()
             requestSync()
         } catch is CancellationError {
@@ -674,6 +744,7 @@ final class AppModel: ObservableObject {
     }
 
     func logout() {
+        if homeLogin != nil { preferences.set(true, forKey: HomeLogin.signedOutKey) }
         cancelConnection()
         stopSync()
         let previousClient = client, previousToken = session?.sessionToken
@@ -686,7 +757,7 @@ final class AppModel: ObservableObject {
         password = ""
         offlineAccess = true
         connectionError = nil
-        guard let url else { setConnectionBanner("已退出。这台设备上的资料仍可继续编辑。"); return }
+        guard let url, homeServer?.permits(url) != false else { setConnectionBanner("已退出。这台设备上的资料仍可继续编辑。"); return }
         let runID = UUID(), access = credentials
         connectionRunID = runID; connectionBusy = true
         credentialNotice = "已停止同步，正在移除安全登录信息；本机资料可继续编辑。"
@@ -792,9 +863,10 @@ final class AppModel: ObservableObject {
                     let result = try await activeClient.synchronize(store:activeStore,rootId:rootID)
                     try Task.checkCancellation()
                     guard activeStore === store,activeClient === client,syncRunID == runID else { return }
+                    attemptedHomeLogin = false
                     connectionError=nil;recordSuccessfulSync()
                     let remaining=try activeStore.pending().count
-                    let finished = remaining == 0 ? Self.syncFinishedBanner : "已同步本轮更改，其余内容等待下一轮。"
+                    let finished = remaining == 0 ? syncFinishedBanner : "已同步本轮更改，其余内容等待下一轮。"
                     setConnectionBanner(result.conflicts>0 ? "同步完成，存在需要处理的冲突。" : finished)
                     reload()
                 } catch is CancellationError { return }
@@ -829,14 +901,10 @@ final class AppModel: ObservableObject {
     var syncStatusLine: String {
         if session == nil || isLocalWorkspace { return "未登录，这台设备不会和服务器同步" }
         if syncing {
-            #if os(iOS)
-            return "正在同步目录。文件要等打开某一本时再下载。"
-            #else
-            return "正在和服务器同步…"
-            #endif
+            return usesOnDemandMedia ? "正在同步目录。文件在打开时下载。" : "正在和服务器同步…"
         }
         if connectionError != nil { return "同步没有完成，可在设置里再试一次" }
-        if let at = lastSyncAt { return Self.syncIdleLine(at) }
+        if let at = lastSyncAt { return syncIdleLine(at) }
         return "已登录，等待和服务器同步"
     }
 
@@ -875,17 +943,24 @@ final class AppModel: ObservableObject {
         requestSync()
     }
 
-    func newFolder() {
-        guard canCreateInCurrentFolder() else { return }
+    @discardableResult
+    func newFolder(named proposed: String? = nil) -> String? {
+        guard canCreateInCurrentFolder() else { return nil }
+        let name = proposed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? uniqueName("新文件夹", parent: currentFolder, kind: .folder)
+        guard FileNames.isValidStoredName(name) else {
+            reportLocal("新建文件夹", error: StructureEditError.invalidName)
+            return nil
+        }
         let doc = LibraryDocument(
-            id: UUID().uuidString.lowercased(), kind: .folder, parentId: currentFolder, name: uniqueName("新文件夹", parent: currentFolder,kind:.folder),
+            id: UUID().uuidString.lowercased(), kind: .folder, parentId: currentFolder, name: name,
             markdown: "", pdfPath: nil, revision: 0, localGeneration: 0,
             state: "active", purgeAt: nil, status: .pending, annotationsJSON: "[]"
         )
-        do { _ = try store.createDocument(doc) }
-        catch { reportLocal("新建文件夹", error: error); return }
+        do { _ = try store.createDocument(doc, deduplicateName: proposed == nil) }
+        catch { reportLocal("新建文件夹", error: error); return nil }
         reload()
         requestSync()
+        return doc.id
     }
 
     func importFile(url: URL) {
@@ -1015,24 +1090,33 @@ final class AppModel: ObservableObject {
     func updateSearch() {
         searchTask?.cancel()
         let text=query.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty else { searchResults=[];searchTruncated=false;searchCoverage=nil;searching=false;return }
+        guard !text.isEmpty else { searchResults=[];searchCoverage=nil;searching=false;return }
         searching=true
         let currentStore=store
         searchTask=Task {
             do {
                 try await Task.sleep(for:.milliseconds(150))
-                let (hits,coverage)=try await Task.detached(priority:.userInitiated) {
-                    (try currentStore.searchDetails(query:text,limit:1_001),try currentStore.searchCoverage())
-                }.value
+                let currentRevision = shelfRevision
+                let cachedCoverage = coverageRevision == currentRevision ? searchCoverage : nil
+                let work = Task.detached(priority: .userInitiated) {
+                    let hits = try currentStore.searchDetails(query: text, limit: .max, excerptLimit: 120)
+                    try Task.checkCancellation()
+                    return (hits, try cachedCoverage ?? currentStore.searchCoverage())
+                }
+                let (hits, coverage) = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 try Task.checkCancellation()
                 guard currentStore === store,query.trimmingCharacters(in:.whitespacesAndNewlines) == text else { return }
-                searchTruncated=hits.count > 1_000
-                searchResults=searchTruncated ? Array(hits.prefix(1_000)) : hits
+                searchResults = hits
+                searchRevision &+= 1
                 searchCoverage=coverage
+                coverageRevision = currentRevision
                 searching=false
             } catch is CancellationError { }
             catch {
                 guard !Task.isCancelled,currentStore === store,query.trimmingCharacters(in:.whitespacesAndNewlines) == text else { return }
+                searchResults = []
+                searchCoverage = nil
+                searchRevision &+= 1
                 searching=false;reportLocal("搜索",error:error)
             }
         }
@@ -1044,12 +1128,6 @@ final class AppModel: ObservableObject {
         let byID=Dictionary(uniqueKeysWithValues:documents.map { ($0.id,$0) })
         return searchResults.compactMap { byID[$0.objectId] }.filter { $0.state == "active" && !$0.parentId.isEmpty && $0.catalog.category != .topic }
     }
-    func folderBreadcrumb(_ document:LibraryDocument)->String {
-        var parts:[String]=[];var id=document.parentId;var seen=Set<String>()
-        while seen.insert(id).inserted,let parent=documents.first(where:{$0.id == id}) { parts.insert(parent.name,at:0);id=parent.parentId }
-        return parts.isEmpty ? "资料库" : parts.joined(separator:" / ")
-    }
-
     func drop(_ ids: [String], onto folder: LibraryDocument) -> Bool {
         guard folder.kind == .folder else { return false }
         var moved = false
@@ -1324,13 +1402,29 @@ struct LoginView: View {
                 .scaledToFit()
                 .frame(width: 76, height: 76)
                 .accessibilityLabel("TokenLibrary")
-            Text("家庭图书馆").font(.custom("Songti SC Bold", size: 32))
-            Text("在 Mac 和 iPhone 上接着读").foregroundStyle(LibraryPalette.muted)
-            TextField("服务器地址，例如 https://library.example.com", text: $model.server)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled().disabled(model.connectionBusy)
-            TextField("账号", text: $model.username).textFieldStyle(.roundedBorder).disabled(model.connectionBusy)
-            SecureField("密码", text: $model.password).textFieldStyle(.roundedBorder).disabled(model.connectionBusy)
+                .printEntrance(0, hinge: true)
+            Text("家庭图书馆").font(.custom("Songti SC Bold", size: 32)).printEntrance(1)
+            Text("在 Mac 和 iPhone 上接着读").foregroundStyle(LibraryPalette.muted).printEntrance(2)
+            if let home = model.homeServer {
+                VStack(spacing: 7) {
+                    Label("家庭 Wi-Fi 同步", systemImage: "wifi").font(.headline)
+                    Text(home.address).font(.callout).textSelection(.enabled)
+                    Text("请和 Mac 连接同一 Wi-Fi，并允许访问本地网络。")
+                        .font(.caption).foregroundStyle(LibraryPalette.muted)
+                }.padding(14).frame(maxWidth: .infinity)
+                    .background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                TextField("服务器地址", text: $model.server)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled().disabled(model.connectionBusy)
+            }
+            if let login = model.homeLogin {
+                Label("使用这台 Mac 登录 · \(login.username)", systemImage: "key.fill")
+                    .font(.callout).foregroundStyle(LibraryPalette.muted)
+            } else {
+                TextField("账号", text: $model.username).textFieldStyle(.roundedBorder).disabled(model.connectionBusy)
+                SecureField("密码", text: $model.password).textFieldStyle(.roundedBorder).disabled(model.connectionBusy)
+            }
             HStack(spacing: 10) {
                 Button("测试连接") { model.testConnection() }
                     .buttonStyle(InkButtonStyle())
@@ -1347,7 +1441,7 @@ struct LoginView: View {
                 }
             }
             CredentialWaitingNotice(model: model)
-            Button("只在这台设备上使用") { model.useOffline() }
+            Button(model.isLocalWorkspace ? "只在这台设备上使用" : "离线查看已保存的书库") { model.useOffline() }
                 .buttonStyle(InkButtonStyle())
             Text("登录后，Mac 和 iPhone 会同步同一份资料库。")
                 .font(.caption).foregroundStyle(LibraryPalette.muted)
@@ -1355,9 +1449,14 @@ struct LoginView: View {
                 Text("这台设备上已有资料。登录后进入已同步的资料库；原来的仍可从「只在这台设备上使用」打开，也可在设置里复制过去。")
                     .font(.caption).foregroundStyle(LibraryPalette.muted)
             }
-            Text("测试连接不会发送密码。")
-                .font(.caption).foregroundStyle(LibraryPalette.muted)
-            Text("不提供注册").font(.footnote).foregroundStyle(LibraryPalette.muted)
+            if model.homeLogin == nil {
+                Text("测试连接不会发送密码。")
+                    .font(.caption).foregroundStyle(LibraryPalette.muted)
+                Text("不提供注册").font(.footnote).foregroundStyle(LibraryPalette.muted)
+            } else {
+                Text("登录信息保存在这台 Mac 的钥匙串中。退出登录后暂停自动登录。")
+                    .font(.caption).foregroundStyle(LibraryPalette.muted)
+            }
             if !model.banner.isEmpty {
                 Text(model.banner).foregroundStyle(LibraryPalette.muted).font(.footnote)
             }
@@ -1448,6 +1547,7 @@ struct LibraryView: View {
     }
     @ObservedObject var model: AppModel
     @Environment(\.horizontalSizeClass) private var shelfWidth
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var utilitySheet: UtilitySheet?
     @State private var trashTarget: LibraryDocument?
     @State private var importPicker = LibraryImportPickerState()
@@ -1491,11 +1591,14 @@ struct LibraryView: View {
                 }
             }, actions: docMenu)
             .id(ObjectIdentifier(model.store))
-            .opacity(document == nil ? 1 : 0)
+            .animation(reduced ? nil : LibraryMotion.glide) { shelf in
+                shelf.scaleEffect(document == nil || reduced ? 1 : 0.966)
+                    .opacity(document == nil ? 1 : 0)
+            }
             .allowsHitTesting(document == nil)
             .accessibilityHidden(document != nil)
             .disabled(document != nil)
-            if let document { readingSurface(document) }
+            if let document { readingSurface(document).modifier(ReadingEntrance()) }
           }
           #if os(iOS)
           .toolbar(openDocument == nil ? .hidden : .visible, for: .navigationBar)
@@ -1538,6 +1641,7 @@ struct LibraryView: View {
                 }
             }
             .font(.caption).padding(12).background(.regularMaterial)
+            .printEntrance()
             }
         }
         .fileImporter(isPresented: $importPicker.isPresented,
@@ -1644,7 +1748,9 @@ struct LibraryView: View {
                     } else {
                         if let progress = model.openProgress {
                             ProgressView(value: progress).frame(maxWidth: 240)
+                                .animation(reduced ? nil : LibraryMotion.touch, value: progress)
                             Text(progress == 1 ? "正在校验文件…" : "正在下载 · \(Int(progress * 100))%")
+                                .inkNumber(Int(progress * 100))
                         } else {
                             ProgressView()
                             Text("正在下载这一本…").font(.subheadline)
@@ -1757,18 +1863,37 @@ func shelfTint(_ hex: String) -> Color? {
     )
 }
 
+/// Animate just the composited sheet. The document is mounted immediately and
+/// is free to flush or unmount as soon as the reader closes.
+private struct ReadingEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var ready = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: ready || reduced ? 0 : 28)
+            .scaleEffect(ready || reduced ? 1 : 0.978, anchor: .trailing)
+            .opacity(ready || reduced ? 1 : 0)
+            .animation(reduced ? nil : LibraryMotion.glide, value: ready)
+            .onAppear { ready = true }
+    }
+}
+
 private struct SyncRibbon: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var active: Bool
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reduced)) { context in
                 let cycle = 1.2
                 let travel = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
                 Capsule()
-                    .fill(LibraryPalette.ink)
-                    .frame(width: max(56, width * 0.22), height: 2)
-                    .offset(x: -width * 0.22 + travel * (width * 1.22))
+                    .fill(LinearGradient(colors: [LibraryPalette.pine.opacity(0.1), LibraryPalette.pine,
+                                                   LibraryPalette.pine.opacity(0.2)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(width: reduced ? width : max(56, width * 0.22), height: 2)
+                    .offset(x: reduced ? 0 : -width * 0.22 + travel * (width * 1.22))
                     .opacity(active ? 0.9 : 0)
             }
         }
@@ -1784,12 +1909,13 @@ struct MoveDocumentView:View {
     let document:LibraryDocument
     @ObservedObject var model:AppModel
     @Environment(\.dismiss) private var dismiss
-    var destinations:[LibraryDocument] {
-        model.documents.filter {
-            $0.kind == .folder && $0.state == "active" && $0.catalog.category != .topic && $0.id != document.id
-                && !$0.parentId.isEmpty && !document.isAncestor(of:$0,in:model.documents)
-                && LibraryHierarchy.rootID(for:$0.id,documents:model.documents) == LibraryHierarchy.rootID(for:document.parentId,documents:model.documents)
-        }.sorted(by:LibraryDocument.folderFirst)
+    @State private var tree = FolderIndex()
+    @State private var query = ""
+    @State private var destinations: [LibraryDocument] = []
+    @State private var treeRevision: Int?
+    private struct Request: Equatable { let revision: Int; let query: String }
+    private func path(_ folder: LibraryDocument) -> String {
+        tree.path(to: folder.parentId).map { tree.folders[$0]?.name ?? model.rootTitle($0) }.joined(separator: "  /  ")
     }
     var body:some View {
         NavigationStack {
@@ -1800,18 +1926,36 @@ struct MoveDocumentView:View {
                 }
                     .buttonStyle(.plain)
                     .disabled(document.parentId == model.rootFor(document.parentId))
+                if treeRevision == nil { ProgressView() }
+                if treeRevision != nil && !query.isEmpty && destinations.isEmpty { Text("没有匹配的文件夹") }
                 ForEach(destinations,id:\.id) { folder in
                     Button {
                         performMove(folder.id)
                     } label: {
                         VStack(alignment:.leading) {
                             Label(folder.name, ink: "folder")
-                            Text(model.folderBreadcrumb(folder)).font(.caption).foregroundStyle(LibraryPalette.muted)
+                            Text(path(folder)).font(.caption).foregroundStyle(LibraryPalette.muted)
                         }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(folder.id == document.parentId)
                 }
                 if let error=model.localOperationError { Text(error).foregroundStyle(.red) }
-            }.navigationTitle("移动“\(document.name)”")
+            }
+            .searchable(text: $query, prompt: "搜索文件夹名称或路径")
+            .task(id: Request(revision: model.shelfRevision, query: query)) {
+                let current = query, source = document
+                let docs = model.documents, roots = model.savedRoots, revision = model.shelfRevision
+                let cached = treeRevision == revision ? tree : nil
+                let work = Task.detached(priority: .userInitiated) {
+                    let index = cached ?? FolderIndex(docs, roots: roots)
+                    return (index, index.moveTargets(for: source, matching: current))
+                }
+                let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                guard !Task.isCancelled else { return }
+                tree = result.0
+                destinations = result.1
+                treeRevision = revision
+            }
+            .navigationTitle("移动“\(document.name)”")
             .toolbar { Button("取消") { dismiss() } }
         }.frame(minWidth:320,minHeight:420)
     }
@@ -2011,11 +2155,8 @@ struct PDFReaderView: View {
         .background(LibraryPalette.panel)
         .overlay(alignment: .bottomLeading) {
             if totalPages > 0 {
-                GeometryReader { geometry in
-                    Capsule().fill(LibraryPalette.pine)
-                        .frame(width: geometry.size.width * min(1, CGFloat(pageNumber) / CGFloat(totalPages)))
-                }
-                .frame(height: 2).accessibilityHidden(true)
+                ReadingProgress(fraction: Double(pageNumber) / Double(totalPages))
+                    .frame(height: 2)
             }
         }
     }
@@ -2046,7 +2187,7 @@ struct PDFReaderView: View {
     }
     private var searchControls:some View {
         HStack {
-            Text("第 \(matchIndex+1) / \(searchMatches.count) 处匹配")
+            Text("第 \(matchIndex+1) / \(searchMatches.count) 处匹配").inkNumber(matchIndex + 1)
             Button("下一处") { matchIndex=(matchIndex+1)%searchMatches.count;showMatch() }
             Button("清除") { searchMatches=[];handle.view?.clearSelection() }
         }.font(.caption).padding(6)
@@ -2419,6 +2560,14 @@ struct SettingsView: View {
                     }
                 }
                 if !model.isLocalWorkspace && model.session != nil {
+                    settingsGroup("文件存储") {
+                        Text(model.usesOnDemandMedia ? "按需下载" : "完整同步").font(.body.weight(.semibold))
+                        Text(model.usesOnDemandMedia
+                             ? "原件保存在服务器。打开或手动下载后可离线阅读。全文检索覆盖本机已索引的内容。"
+                             : "原件保存在服务器。这台设备也会下载文件，方便离线阅读和全文检索。")
+                            .font(.callout).foregroundStyle(LibraryPalette.muted)
+                        Text("本机同步副本不计入服务器备份。").font(.callout).foregroundStyle(LibraryPalette.muted)
+                    }
                     settingsGroup("这台设备上的资料") {
                         Text("复制到已同步的资料库，这台设备上的原件保留。再复制一次会多一份。")
                             .font(.callout).foregroundStyle(LibraryPalette.muted)

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"tokenlibrary/internal/config"
+	"tokenlibrary/internal/storage"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 )
 
 type Store struct {
+	Originals storage.Originals
 	// Writes coordinates all document/blob mutations with a consistent backup.
 	// Normal writes use TryRLock; backup and destructive maintenance hold Lock.
 	Writes      sync.RWMutex
@@ -95,6 +97,7 @@ func Connect(ctx context.Context, cfg config.Config) (*Store, error) {
 		s.Close()
 		return nil, err
 	}
+	s.Originals = storage.Disk{Root: cfg.DataRoot, LibraryID: s.LibID}
 	if err := s.ensureFeatures(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -249,8 +252,7 @@ func (s *Store) LockLibrary(ctx context.Context, tx pgx.Tx) (epoch uuid.UUID, se
 }
 
 func BlobPath(root string, id uuid.UUID) string {
-	s := id.String()
-	return filepath.Join(root, "files", "objects", s[:2], s)
+	return storage.DiskPath(root, id)
 }
 
 func StagingPath(root string, uploadID uuid.UUID, index int) string {

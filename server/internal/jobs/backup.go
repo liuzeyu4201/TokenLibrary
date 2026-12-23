@@ -22,6 +22,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"tokenlibrary/internal/storage"
 	"tokenlibrary/internal/store"
 )
 
@@ -30,6 +31,7 @@ type BackupFile struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
 	BlobID string `json:"blobId,omitempty"`
+	MIME   string `json:"mime,omitempty"`
 }
 type Manifest struct {
 	Version           int          `json:"version"`
@@ -98,38 +100,41 @@ func createBackup(ctx context.Context, s *store.Store) (err error) {
 	}
 	m.Files = append(m.Files, record)
 	// Include current, historical, conflict and annotation references; completed but unattached uploads are not documents.
-	rows, err := s.Pool.Query(ctx, `SELECT id,sha256,size FROM blobs b WHERE library_id=$1 AND state='ready' AND (EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id) OR EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id) OR EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id)) ORDER BY id`, s.LibID)
+	rows, err := s.Pool.Query(ctx, `SELECT id,sha256,size,mime FROM blobs b WHERE library_id=$1 AND state='ready' AND (EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id) OR EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id) OR EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id)) ORDER BY id`, s.LibID)
 	if err != nil {
 		return err
 	}
-	type source struct {
-		id   uuid.UUID
-		hash []byte
-		size int64
-	}
-	files := []source{}
+	files := []storage.Blob{}
 	for rows.Next() {
-		var f source
-		if err = rows.Scan(&f.id, &f.hash, &f.size); err != nil {
+		var id uuid.UUID
+		var hash []byte
+		var size int64
+		var mime string
+		if err = rows.Scan(&id, &hash, &size, &mime); err != nil {
 			rows.Close()
 			return err
 		}
-		files = append(files, f)
+		files = append(files, storage.Describe(s.LibID, id, hash, size, mime))
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
 		return err
 	}
 	for _, f := range files {
-		relative := filepath.ToSlash(filepath.Join("files", f.id.String()[:2], f.id.String()))
-		copied, err := copyChecked(ctx, store.BlobPath(s.Cfg.DataRoot, f.id), filepath.Join(partial, filepath.FromSlash(relative)), relative)
+		relative := storage.FileKey(f.BlobID)
+		in, err := s.Originals.Open(ctx, f)
 		if err != nil {
 			return err
 		}
-		if copied.Size != f.size || copied.SHA256 != hex.EncodeToString(f.hash) {
-			return fmt.Errorf("blob integrity mismatch: %s", f.id)
+		copied, err := copyStream(ctx, in, filepath.Join(partial, filepath.FromSlash(relative)), relative)
+		in.Close()
+		if err != nil {
+			return err
 		}
-		copied.BlobID = f.id.String()
+		if copied.Size != f.Size || copied.SHA256 != f.SHA256 {
+			return fmt.Errorf("blob integrity mismatch: %s", f.BlobID)
+		}
+		copied.BlobID, copied.MIME = f.BlobID.String(), f.MIME
 		m.Files = append(m.Files, copied)
 	}
 	if m.EarliestPurgeAt != nil && !m.EarliestPurgeAt.After(time.Now()) {
@@ -173,6 +178,16 @@ func VerifyBackup(ctx context.Context, dir string, now time.Time) (Manifest, err
 	return verifyBackup(ctx, dir, now, false)
 }
 func verifyBackup(ctx context.Context, dir string, now time.Time, staging bool) (Manifest, error) {
+	m, err := readManifest(ctx, dir, now, staging, nil)
+	if err != nil {
+		return m, err
+	}
+	return m, verifyContents(ctx, dir, m)
+}
+
+// A replica must match the original digest committed in PostgreSQL. Checking a
+// checksum from the same external volume alone is insufficient for replication.
+func readManifest(ctx context.Context, dir string, now time.Time, staging bool, expected []byte) (Manifest, error) {
 	var m Manifest
 	if !staging && strings.HasPrefix(filepath.Base(filepath.Clean(dir)), ".partial-") {
 		return m, errors.New("backup has not been published")
@@ -191,7 +206,7 @@ func verifyBackup(ctx context.Context, dir string, now time.Time, staging bool) 
 		return m, err
 	}
 	sum := sha256.Sum256(raw)
-	if strings.TrimSpace(string(checksum)) != hex.EncodeToString(sum[:]) {
+	if strings.TrimSpace(string(checksum)) != hex.EncodeToString(sum[:]) || (expected != nil && !bytes.Equal(expected, sum[:])) {
 		return m, errors.New("manifest checksum mismatch")
 	}
 	if err = json.Unmarshal(raw, &m); err != nil {
@@ -214,22 +229,28 @@ func verifyBackup(ctx context.Context, dir string, now time.Time, staging bool) 
 			return m, errors.New("invalid or duplicate manifest path")
 		}
 		seen[f.Path] = true
-		path := filepath.Join(dir, filepath.FromSlash(f.Path))
-		if err := rejectSymlinkPath(dir, path); err != nil {
-			return m, err
-		}
-		actual, err := inspectFile(ctx, path, f.Path)
-		if err != nil {
-			return m, err
-		}
-		if actual.Size != f.Size || actual.SHA256 != f.SHA256 {
-			return m, fmt.Errorf("backup file checksum mismatch: %s", f.Path)
-		}
 	}
 	if !seen["db.dump"] {
 		return m, errors.New("backup database dump missing")
 	}
 	return m, nil
+}
+
+func verifyContents(ctx context.Context, dir string, m Manifest) error {
+	for _, f := range m.Files {
+		path := filepath.Join(dir, filepath.FromSlash(f.Path))
+		if err := rejectSymlinkPath(dir, path); err != nil {
+			return err
+		}
+		actual, err := inspectFile(ctx, path, f.Path)
+		if err != nil {
+			return err
+		}
+		if actual.Size != f.Size || actual.SHA256 != f.SHA256 {
+			return fmt.Errorf("backup file checksum mismatch: %s", f.Path)
+		}
+	}
+	return nil
 }
 
 func validBackupPath(f BackupFile) bool {
@@ -240,7 +261,7 @@ func validBackupPath(f BackupFile) bool {
 	if err != nil {
 		return false
 	}
-	return f.Path == "files/"+id.String()[:2]+"/"+id.String()
+	return f.Path == storage.FileKey(id)
 }
 func ValidateRoots(data, backup string) error {
 	a, err := filepath.Abs(data)
@@ -363,6 +384,7 @@ func runPG(ctx context.Context, tool, databaseURL string, args ...string) error 
 	}
 	return nil
 }
+
 var backupCopyBufPool = sync.Pool{
 	New: func() any {
 		buf := make([]byte, 256*1024)
@@ -412,14 +434,18 @@ func copyChecked(ctx context.Context, src, dst, relative string) (BackupFile, er
 	if !info.Mode().IsRegular() {
 		return BackupFile{}, errors.New("source is not a regular file")
 	}
-	if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
-		return BackupFile{}, err
-	}
 	in, err := os.Open(src)
 	if err != nil {
 		return BackupFile{}, err
 	}
 	defer in.Close()
+	return copyStream(ctx, in, dst, relative)
+}
+
+func copyStream(ctx context.Context, in io.Reader, dst, relative string) (BackupFile, error) {
+	if err := os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
+		return BackupFile{}, err
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
 	if err != nil {
 		return BackupFile{}, err

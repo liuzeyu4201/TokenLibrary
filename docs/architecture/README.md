@@ -4,6 +4,8 @@ TokenLibrary 把同一份个人资料库放在 iPhone、Mac 和自建服务器�
 
 判断现状时，以代码和 [开发与验收状态](../testing/development-status.md) 为准。[legacy/](../legacy/功能设计-v1.md) 里写着「尚未实施」的段落是 v1 历史，不代表当前行为。已落地的取舍记在对应的 [实施记录](../implementation/README.md) 里。
 
+[三端存储模型与原件接口](storage.md) · [多目标备份](../operations/backup-restore.md#多目标备份)
+
 ## 数据怎么走
 
 ```mermaid

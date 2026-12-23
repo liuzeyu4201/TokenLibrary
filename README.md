@@ -4,7 +4,7 @@
 
 # TokenLibrary
 
-面向 iPhone、Mac 和自建服务器的个人资料库，管理书籍、论文、Markdown 笔记与 PDF 批注。
+面向 iPhone 和 Mac 的家庭图书馆，可在家中 Mac 上部署，同一 Wi-Fi 内同步书籍、论文、Markdown 笔记与 PDF 批注。
 
 ## 目录
 
@@ -46,6 +46,10 @@ flowchart LR
 
 需要 Docker Engine 或 Docker Desktop、Docker Compose v2、Make、Python 3.9 及以上。生成口令哈希还需要与 `server/go.mod` 一致的 Go。
 
+**家中 Mac 长期部署**请先按[家庭 Wi-Fi 与 iPhone 更新](docs/operations/home-lan.md)准备本机 `.env`，然后运行 `make lan-start`。Mac 和 iPhone 共用内置的家庭 HTTPS 地址。首次用数据线配对后，运行 `make ios-install` 和 `make ios-auto`。无需公网入口。
+
+只在本机开发时，可按下方步骤启动回环服务。已有 `.env` 时请保留原文件。
+
 ```bash
 cp .env.example .env
 # 填写 DATA_ROOT、BACKUP_ROOT、POSTGRES_PASSWORD
@@ -54,7 +58,7 @@ make start mode=middleware
 make start
 ```
 
-这两条 `make start` 会校验配置并重建所选服务，因此会启动或重启它们。默认配置只绑定宿主机回环。真机同步要让 iPhone 和 Mac 使用同一个公网 HTTPS 地址。
+这两条 `make start` 会校验配置并重建所选服务。默认配置只绑定宿主机回环。已登记家庭网络的项目会继续使用局域网限制。
 
 客户端工程是 `clients/TokenLibrary.xcodeproj`。
 
@@ -94,6 +98,9 @@ make start
 
 | 命令 | 用途 |
 | --- | --- |
+| `make lan-start` / `make lan-status` / `make lan-stop` | 启动家庭服务、检查 HTTPS、关闭局域网入口 |
+| `make ios-install` / `make ios-status` / `make ios-update` | 首次安装绑定、查看状态、手动检查更新 |
+| `make ios-auto` / `make ios-disable` | 启用或停止 Mac 定时更新 iPhone |
 | `make start mode=middleware` | 启动 PostgreSQL |
 | `make start` | 默认 `mode=service`。先确认 PostgreSQL 可用；`DEPLOYMENT=local` 启动 app，`DEPLOYMENT=server` 再启动 Caddy |
 | `make logs mode=middleware` | 跟随 PostgreSQL 日志 |
@@ -109,18 +116,20 @@ make start
 | 你要… | 打开 |
 | --- | --- |
 | 在本机跑起来 | [部署与连接排查](docs/operations/deployment.md) |
+| 用 AI 搜索和管理书库 | [家庭内网 API、命令行与示例](docs/operations/home-ai.md) · [OpenAPI](server/internal/api/home.openapi.json) |
 | 理解个人图书馆 | [产品设计](docs/product/personal-library-archive.md) |
 | 看当前证据和未关闭项 | [开发与验收状态](docs/testing/development-status.md) |
 | 看实施顺序 | [实施路线](docs/plans/roadmap.md) |
 | 看还没有的能力 | [待实现](docs/plans/unimplemented.md) |
 | 查某类验收记录 | [测试索引](docs/testing/README.md) |
 | 看已经落地的改动 | [实施记录](docs/implementation/README.md) |
+| 设备、原件与多备份 | [三端存储模型](docs/architecture/storage.md) · [多目标备份](docs/operations/backup-restore.md#多目标备份) |
 | 备份和恢复 | [备份、保留期与隔离恢复](docs/operations/backup-restore.md) |
 | 读最初方案 | [功能设计 v1](docs/legacy/功能设计-v1.md)、[技术方案 v1](docs/legacy/技术方案-v1.md) |
 
 ## 安全
 
-真实配置只放在被忽略的 `.env`。`.env.example` 里的数据库口令、管理员口令哈希和上传令牌哈希留空。文档不写密码、会话 Token、真实服务器密钥或用户资料。
+真实配置保存在被忽略的 `.env` 和 `.local/`，客户端使用本机生成的 `HomeLAN.local.xcconfig`。`.env.example` 里的数据库口令、管理员口令哈希和上传令牌哈希留空。文档不写密码、会话 Token、真实服务器密钥或用户资料。
 
 ## 安全审计
 

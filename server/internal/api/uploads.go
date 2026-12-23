@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"tokenlibrary/internal/blobrepair"
 	"tokenlibrary/internal/pdfcheck"
+	"tokenlibrary/internal/storage"
 	"tokenlibrary/internal/store"
 )
 
@@ -333,12 +336,7 @@ func (s *Server) completeUpload(c *gin.Context) {
 		c.JSON(422, errBody(c, "VALIDATION", "missing chunk", false))
 		return
 	}
-	dst := store.BlobPath(s.Cfg.DataRoot, u.Blob)
-	if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
-		c.JSON(500, errBody(c, "INTERNAL", "blob directory", false))
-		return
-	}
-	f, err := os.CreateTemp(filepath.Dir(dst), ".upload-*")
+	f, err := os.CreateTemp(filepath.Join(s.Cfg.DataRoot, "files", "staging"), ".upload-*")
 	if err != nil {
 		c.JSON(500, errBody(c, "INTERNAL", "blob staging", false))
 		return
@@ -387,7 +385,7 @@ func (s *Server) completeUpload(c *gin.Context) {
 		c.JSON(500, errBody(c, "INTERNAL", "blob close", false))
 		return
 	}
-	if err = os.Rename(f.Name(), dst); err != nil {
+	if err = s.S.Originals.Publish(c.Request.Context(), storage.Describe(s.S.LibID, u.Blob, u.Hash, u.Size, u.Mime), f.Name()); err != nil {
 		c.JSON(500, errBody(c, "INTERNAL", "blob publish", false))
 		return
 	}
@@ -414,10 +412,10 @@ func (s *Server) repairBlob(c *gin.Context) {
 		c.JSON(404, errBody(c, "NOT_FOUND", "blob", false))
 		return
 	}
-	var state string
+	var state, mime string
 	var hash []byte
 	var size int64
-	err = s.S.Pool.QueryRow(c, `SELECT state, sha256, size FROM blobs WHERE id=$1 AND library_id=$2`, id, s.S.LibID).Scan(&state, &hash, &size)
+	err = s.S.Pool.QueryRow(c, `SELECT state, sha256, size, mime FROM blobs WHERE id=$1 AND library_id=$2`, id, s.S.LibID).Scan(&state, &hash, &size, &mime)
 	if err != nil {
 		c.JSON(404, errBody(c, "NOT_FOUND", "blob", false))
 		return
@@ -430,12 +428,7 @@ func (s *Server) repairBlob(c *gin.Context) {
 	if limit < 1 || limit > 50_000_001 {
 		limit = 50_000_001
 	}
-	dst := store.BlobPath(s.Cfg.DataRoot, id)
-	if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
-		c.JSON(500, errBody(c, "INTERNAL", "blob directory", false))
-		return
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".repair-*")
+	tmp, err := os.CreateTemp(filepath.Join(s.Cfg.DataRoot, "files", "staging"), ".repair-*")
 	if err != nil {
 		c.JSON(500, errBody(c, "INTERNAL", "blob temp", false))
 		return
@@ -470,7 +463,7 @@ func (s *Server) repairBlob(c *gin.Context) {
 		_ = tmp.Close()
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), dst)
+		err = s.S.Originals.Publish(c.Request.Context(), storage.Describe(s.S.LibID, id, hash, size, mime), tmp.Name())
 	}
 	if err != nil {
 		c.JSON(500, errBody(c, "INTERNAL", "blob write", false))
@@ -491,15 +484,26 @@ func (s *Server) getBlob(c *gin.Context) {
 	}
 	var state, mime string
 	var hash []byte
-	err = s.S.Pool.QueryRow(c, `SELECT state,sha256,mime FROM blobs WHERE id=$1 AND library_id=$2`, id, s.S.LibID).Scan(&state, &hash, &mime)
+	var size int64
+	err = s.S.Pool.QueryRow(c, `SELECT state,sha256,mime,size FROM blobs WHERE id=$1 AND library_id=$2`, id, s.S.LibID).Scan(&state, &hash, &mime, &size)
 	if err != nil || state != "ready" {
 		c.JSON(404, errBody(c, "NOT_FOUND", "blob", false))
 		return
 	}
-	c.Header("ETag", fmt.Sprintf(`"%s"`, hex.EncodeToString(hash)))
-	c.Header("X-Content-SHA256", hex.EncodeToString(hash))
+	blob := storage.Describe(s.S.LibID, id, hash, size, mime)
+	file, err := s.S.Originals.Open(c.Request.Context(), blob)
+	if err != nil {
+		c.JSON(503, errBody(c, "UNAVAILABLE", "original unavailable", true))
+		return
+	}
+	defer file.Close()
+	// Always describe the complete object, even for a single byte range.
+	raw, _ := json.Marshal(blob)
+	c.Header("X-TokenLibrary-Blob", base64.StdEncoding.EncodeToString(raw))
+	c.Header("ETag", fmt.Sprintf(`"%s"`, blob.SHA256))
+	c.Header("X-Content-SHA256", blob.SHA256)
 	c.Header("Accept-Ranges", "bytes")
 	c.Header("Content-Type", mime)
 	c.Header("X-Content-Type-Options", "nosniff")
-	http.ServeFile(c.Writer, c.Request, store.BlobPath(s.Cfg.DataRoot, id))
+	http.ServeContent(c.Writer, c.Request, id.String(), time.Time{}, file)
 }

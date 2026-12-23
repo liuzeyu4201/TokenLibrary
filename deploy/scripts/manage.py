@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -16,6 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_KEYS = set("DEPLOYMENT PUBLIC_BASE_URL DATA_ROOT BACKUP_ROOT ADMIN_USERNAME ADMIN_PASSWORD_HASH UPLOAD_TOKEN_HASH UPLOAD_TOKEN_ENABLED POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DATA_ROOT ACME_EMAIL ACME_CA APP_UID APP_GID BACKUP_ENABLED BACKUP_TIME BACKUP_TIMEZONE BACKUP_TIMEOUT RETENTION_INTERVAL DB_MAX_CONNS GOMEMLIMIT LOG_LEVEL TOKENLIBRARY_TEST_HOOKS CREDENTIAL_GENERATION".split())
+
+ENV_KEYS.add("BACKUP_TARGETS")
 
 def read_settings(path: Path) -> dict[str, str]:
     result: dict[str, str] = {}
@@ -111,6 +114,56 @@ def validate(settings: dict[str, str], root: Path = ROOT) -> tuple[Path, Path, s
         raise ValueError("APP_BUILD must be a number")
     return data, backup, deployment
 
+def backup_overlay(settings: dict[str, str]) -> dict:
+    """Bind only explicit, non-overlapping and correctly labelled destinations."""
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("Duplicate BACKUP_TARGETS name")
+        return dict(pairs)
+    targets = json.loads(settings.get("BACKUP_TARGETS") or "{}", object_pairs_hook=unique)
+    if not isinstance(targets, dict):
+        raise ValueError("BACKUP_TARGETS must be a JSON object")
+    if not targets:
+        return {}
+    roots = [ROOT, Path(settings["DATA_ROOT"]), Path(settings["BACKUP_ROOT"])]
+    if settings.get("POSTGRES_DATA_ROOT"):
+        roots.append(Path(settings["POSTGRES_DATA_ROOT"]))
+    mounts, attached = [], {}
+    for name, raw in targets.items():
+        if name == "primary" or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) or not isinstance(raw, str) or "$" in raw:
+            raise ValueError("Invalid backup target name or path")
+        path = Path(raw)
+        if not path.is_absolute() or path == Path("/") or path.resolve() != path:
+            raise ValueError(f"Backup target {name} requires a dedicated absolute directory without symlinks")
+        for other in roots:
+            # The Mac's default filesystem can match paths differing only in case.
+            a, b = Path(str(path).casefold()), Path(str(other).casefold())
+            if a == b or a in b.parents or b in a.parents:
+                raise ValueError(f"Backup target {name} overlaps another storage root or the checkout")
+        roots.append(path)
+        attached[name] = f"/replicas/{name}"
+        marker = path / ".tokenlibrary-target"
+        if not path.is_dir() or not marker.exists():
+            print(f"Backup target {name} offline or unlabelled, skipped. Restart the service after mounting.", file=sys.stderr)
+            continue
+        if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 64 or marker.read_text().strip() != name:
+            raise ValueError(f"Backup target {name} identity mismatch")
+        mounts.append({"type": "bind", "source": str(path), "target": attached[name],
+                       "bind": {"create_host_path": False}})
+    return {"services": {"app": {"volumes": mounts, "environment": {"BACKUP_TARGETS": json.dumps(attached)}}}}
+
+def backup_compose_args(settings: dict[str, str]) -> list[str]:
+    overlay = backup_overlay(settings)
+    if not overlay:
+        return []
+    local = ROOT / ".local"
+    local.mkdir(exist_ok=True, mode=0o700)
+    dest = local / "backup-targets.compose.json"
+    with tempfile.NamedTemporaryFile(mode="w", dir=local, delete=False) as file:
+        json.dump(overlay, file)
+    os.replace(file.name, dest)
+    return ["-f", str(dest)]
+
 def wait_https(origin: str, timeout: float = 600) -> None:
     deadline = time.monotonic() + timeout
     print("Application ready; waiting for publicly trusted HTTPS (up to 10 minutes).", flush=True)
@@ -149,7 +202,7 @@ def prepare_directories(data: Path, backup: Path, settings: dict[str, str], serv
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("start", "logs"))
+    parser.add_argument("action", choices=("start", "logs", "backup-check"))
     parser.add_argument("--mode", choices=("service", "middleware"), default="service")
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
     args = parser.parse_args()
@@ -163,15 +216,24 @@ def main() -> None:
     environment["TLS_HOST"] = f"[{host}]" if ":" in host else host
     compose_file = ROOT / "deploy" / ("compose.server.yaml" if deployment == "server" else "compose.yaml")
     compose = ["docker", "compose", "-p", "tokenlibrary", "--env-file", str(args.env_file), "-f", str(compose_file)]
+    if (ROOT / ".local/home/network.json").exists():
+        if deployment != "local":
+            raise ValueError("This checkout is enrolled for home Wi-Fi only")
+        compose.extend(["-f", str(ROOT / "deploy/compose.lan.yaml")])
     def run(*arguments: str, check: bool = True, quiet: bool = False) -> subprocess.CompletedProcess:
         return subprocess.run(compose + list(arguments), env=environment, check=check,
                               stdout=subprocess.DEVNULL if quiet else None,
                               stderr=subprocess.DEVNULL if quiet else None)
     services = ["postgres"] if args.mode == "middleware" else (["app", "caddy"] if deployment == "server" else ["app"])
+    if args.action == "backup-check":
+        run("exec", "-T", "app", "library-admin", "verify-copies")
+        return
     if args.action == "logs":
         run("logs", "-f", "--timestamps", "--tail=200", *services)
         return
     data, backup, deployment = validate(settings)
+    if args.mode == "service":
+        compose.extend(backup_compose_args(settings))
     run("config", "--quiet")
     prepare_directories(data, backup, settings, deployment == "server")
     if args.mode == "middleware":

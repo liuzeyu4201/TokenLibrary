@@ -12,7 +12,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: library-admin verify|restore --backup DIR [--data-root NEW_EMPTY_DIR --schema FILE]")
+		fail("usage: library-admin verify-copies | verify|restore --backup DIR [--data-root NEW_EMPTY_DIR --schema FILE]")
 	}
 	action := os.Args[1]
 	flags := flag.NewFlagSet(action, flag.ExitOnError)
@@ -22,12 +22,22 @@ func main() {
 	duration := flags.Duration("timeout", 30*time.Minute, "verification and restore timeout")
 	dbEnv := flags.String("database-env", "RESTORE_DATABASE_URL", "environment variable containing an empty target database URL")
 	_ = flags.Parse(os.Args[2:])
-	if *backup == "" {
+	if *backup == "" && action != "verify-copies" {
 		fail("--backup required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *duration)
 	defer cancel()
 	switch action {
+	case "verify-copies":
+		cfg, err := config.Load()
+		if err != nil {
+			fail(err.Error())
+		}
+		id, verified, err := jobs.VerifyLatestCopies(ctx, cfg)
+		fmt.Printf("backup=%s verified=%d/%d targets=%v\n", id, len(verified), 1+len(cfg.BackupTargets), verified)
+		if err != nil {
+			fail(err.Error())
+		}
 	case "verify":
 		m, err := jobs.VerifyBackup(ctx, *backup, time.Now())
 		if err != nil {

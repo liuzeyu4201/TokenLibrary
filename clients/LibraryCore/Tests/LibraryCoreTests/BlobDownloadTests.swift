@@ -8,6 +8,41 @@ final class BlobDownloadTests: XCTestCase, @unchecked Sendable {
     private var path: String { "media/\(id).pdf" }
     private var expected: String { BlobIntegrity.sha256(Data("complete".utf8)) }
 
+    func testDevicePolicy() {
+        XCTAssertEqual(MediaPolicy.preferred(mobile: true, hostsLibrary: false), .onDemand)
+        XCTAssertEqual(MediaPolicy.preferred(mobile: false, hostsLibrary: true), .onDemand)
+        XCTAssertEqual(MediaPolicy.preferred(mobile: false, hostsLibrary: false), .full)
+    }
+
+    func testPortableDescriptorAndCrossLibraryRejection() async throws {
+        let fixture = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+            .appendingPathComponent("tests/fixtures/storage-blob-v1.json")
+        let data = try Data(contentsOf: fixture)
+        let ref = try JSONDecoder().decode(BlobDescriptor.self, from: data)
+        XCTAssertEqual(ref.objectKey, "v1/libraries/b76b800b-1662-4bb1-a059-d11a2d442654/files/a7/a7c46d46-4bc0-431c-bd7a-b39d54eeb940")
+        let blob = ref.blobId.uuidString.lowercased()
+        for (libraryID, blobID, count, accept) in [
+            (id, blob, 8, false), (ref.libraryId.uuidString, id, 8, false),
+            (ref.libraryId.uuidString, blob, 9, false), (ref.libraryId.uuidString, blob, 8, true)
+        ] {
+            let store = try DocumentStore(directory: root.appendingPathComponent(UUID().uuidString))
+            let connection = TestConnection([.http(206, "complete", [
+                "Content-Range": "bytes 0-7/\(count)", "X-Content-SHA256": expected,
+                "X-TokenLibrary-Blob": data.base64EncodedString()
+            ])])
+            connection.client.libraryId = libraryID
+            do {
+                let asset = try await connection.client.downloadBlob(id: blobID, path: "media/\(blobID).pdf",
+                    expectedHash: nil, expectedSize: nil, mime: "application/pdf", store: store)
+                XCTAssertTrue(accept)
+                XCTAssertEqual(asset.sha256, ref.sha256)
+            } catch {
+                XCTAssertFalse(accept, "\(error)")
+                XCTAssertNil(try store.transfer(blobId: blobID))
+            }
+        }
+    }
+
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }

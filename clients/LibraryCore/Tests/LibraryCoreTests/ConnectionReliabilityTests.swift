@@ -1,8 +1,26 @@
 import Foundation
 import XCTest
+#if os(macOS)
+import SystemConfiguration
+#endif
 @testable import LibraryCore
 
 final class ConnectionReliabilityTests: XCTestCase, @unchecked Sendable {
+    #if os(macOS)
+    func testOnlyTheServerMacUsesLoopbackAndPreservesTheLibraryOrigin() throws {
+        guard let name = SCDynamicStoreCopyLocalHostName(nil) as String? else {
+            throw XCTSkip("No local hostname")
+        }
+        let host = name.lowercased() + ".local"
+        let server = try XCTUnwrap(HomeServer(info: ["TLHomeHost": host]))
+        XCTAssertEqual(server.address, "https://\(host):8443")
+        XCTAssertEqual(server.transportOrigin?.absoluteString, "https://127.0.0.1:18443")
+        XCTAssertFalse(server.permits(try XCTUnwrap(server.transportOrigin)))
+        let peer = try XCTUnwrap(HomeServer(info: ["TLHomeHost": "another-" + host]))
+        XCTAssertEqual(peer.transportOrigin?.absoluteString, peer.address)
+    }
+    #endif
+
     func testServerAddressNormalizesOriginsAndRejectsAmbiguousInput() throws {
         XCTAssertEqual(try ServerAddress.normalize("  HTTPS://Example.COM:443/\n").absoluteString, "https://example.com")
         XCTAssertEqual(try ServerAddress.normalize("http://localhost:8080/").absoluteString, "http://localhost:8080")

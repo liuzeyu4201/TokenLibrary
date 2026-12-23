@@ -9,8 +9,14 @@
 /* Begin PBXBuildFile section */
 		BC0000000000000000000050 /* CatalogActionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000050; };
 		BC0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
+		BC0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
+		BC0000000000000000000053 /* FolderIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
+		BC0000000000000000000054 /* FolderBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054; };
 		BD0000000000000000000050 /* CatalogActionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000050; };
 		BD0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
+		BD0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
+		BD0000000000000000000053 /* FolderIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
+		BD0000000000000000000054 /* FolderBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054; };
 		BB0000000000000000000001 /* TokenLibraryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000001 /* TokenLibraryApp.swift */; };
 		BB0000000000000000000002 /* TokenLibraryRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000003 /* TokenLibraryRoot.swift */; };
 		BB0000000000000000000003 /* PDFAnnotator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000004 /* PDFAnnotator.swift */; };
@@ -38,6 +44,9 @@
 /* Begin PBXFileReference section */
 		AA0000000000000000000050 /* CatalogActionFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogActionFeedback.swift; sourceTree = "<group>"; };
 		AA0000000000000000000051 /* FamilyShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FamilyShelf.swift; sourceTree = "<group>"; };
+		AA0000000000000000000052 /* LibraryMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMotion.swift; sourceTree = "<group>"; };
+		AA0000000000000000000053 /* FolderIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderIndex.swift; sourceTree = "<group>"; };
+		AA0000000000000000000054 /* FolderBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderBrowser.swift; sourceTree = "<group>"; };
 		AA0000000000000000000001 /* TokenLibraryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenLibraryApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000002 /* TokenLibraryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenLibraryApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000003 /* TokenLibraryRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenLibraryRoot.swift; sourceTree = "<group>"; };
@@ -116,6 +125,9 @@
 				AA0000000000000000000008 /* CatalogViews.swift */,
 				AA0000000000000000000050 /* CatalogActionFeedback.swift */,
 				AA0000000000000000000051 /* FamilyShelf.swift */,
+				AA0000000000000000000052 /* LibraryMotion.swift */,
+				AA0000000000000000000053 /* FolderIndex.swift */,
+				AA0000000000000000000054 /* FolderBrowser.swift */,
 				AA0000000000000000000007 /* EditorWebView.swift */,
 			);
 			path = Shared;
@@ -239,6 +251,9 @@
 				BC0000000000000000000008 /* CatalogViews.swift in Sources */,
 				BC0000000000000000000050 /* CatalogActionFeedback.swift in Sources */,
 				BC0000000000000000000051 /* FamilyShelf.swift in Sources */,
+				BC0000000000000000000052 /* LibraryMotion.swift in Sources */,
+				BC0000000000000000000053 /* FolderIndex.swift in Sources */,
+				BC0000000000000000000054 /* FolderBrowser.swift in Sources */,
 				BC0000000000000000000007 /* EditorWebView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -256,6 +271,9 @@
 				BD0000000000000000000008 /* CatalogViews.swift in Sources */,
 				BD0000000000000000000050 /* CatalogActionFeedback.swift in Sources */,
 				BD0000000000000000000051 /* FamilyShelf.swift in Sources */,
+				BD0000000000000000000052 /* LibraryMotion.swift in Sources */,
+				BD0000000000000000000053 /* FolderIndex.swift in Sources */,
+				BD0000000000000000000054 /* FolderBrowser.swift in Sources */,
 				BD0000000000000000000007 /* EditorWebView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

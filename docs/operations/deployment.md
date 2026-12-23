@@ -4,13 +4,16 @@
 
 ## 部署形态
 
-- `DEPLOYMENT=local`：Go 服务与 PostgreSQL 只绑定宿主机 loopback，适合本机开发。真机 iPhone 无法通过自己的 `127.0.0.1` 连接 Mac；两端日常同步应使用同一个公网 HTTPS 地址。
+- 家庭图书馆用 `DEPLOYMENT=local` 和 `make lan-start`。iPhone 与 Mac 通过同一 Wi-Fi 下的 `.local` 地址同步。详见[家庭部署和 iPhone 更新](home-lan.md)。
+- 仅本机开发时，`DEPLOYMENT=local` 和 `make start` 默认只绑定回环。真机上的 `127.0.0.1` 指向手机自己。
 - `DEPLOYMENT=server`：公网只有 Caddy 的 TCP 80/443、UDP 443；app、PostgreSQL 没有公开端口。Caddy 管理 HTTPS/WSS 和证书续期，app 只在内部 HTTP 监听。
 - PostgreSQL 与备份工具同为 17，运行镜像和数据库镜像使用同一固定摘要。Caddy 固定 2.11.4 和镜像摘要。升级先在隔离库完成 dump/restore 回归，再一起更新工具与数据库；不能只换 PostgreSQL 主版本。
 
-当前实现用 Caddy 取代历史方案中的 Nginx/Certbot：证书签发、续期、反向代理集中在一个服务；旧 `deploy/nginx.conf` 已移除。旧部署迁移时应先准备好新镜像和配置，再停止属于本项目的旧 Nginx/Certbot，释放 80/443；不要停止机器上其他项目的代理。
+公网部署用 Caddy 取代历史方案中的 Nginx/Certbot：证书签发、续期、反向代理集中在一个服务；旧 `deploy/nginx.conf` 已移除。旧部署迁移时应先准备好新镜像和配置，再停止属于本项目的旧 Nginx/Certbot，释放 80/443；不要停止机器上其他项目的代理。
 
 ## 首次配置
+
+家庭部署只需完成下面的第 1 至 5 步，然后回到[家庭部署说明](home-lan.md)。
 
 需要 Docker Engine/Desktop、Docker Compose v2、Make、Python 3.9+（含 IANA 时区数据）。本机生成凭据还需要与 `server/go.mod` 一致的 Go 工具链。
 

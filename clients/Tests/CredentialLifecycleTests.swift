@@ -62,10 +62,11 @@ final class CredentialLifecycleTests: XCTestCase {
             urlSession = URLSession(configuration: config)
             CredentialLoginProtocol.reset()
         }
-        func model(restore: Bool) throws -> AppModel {
+        func model(restore: Bool, homeLogin: HomeLogin? = nil) throws -> AppModel {
             let session = urlSession
             return try AppModel(directory: directory, preferences: preferences, restoreSavedSession: restore,
-                credentials: access, makeClient: { url, device in SyncClient(baseURL: url, deviceId: device, session: session, retryPolicy: .none) })
+                credentials: access, homeLogin: homeLogin,
+                makeClient: { url, device in SyncClient(baseURL: url, deviceId: device, session: session, retryPolicy: .none) })
         }
         func clean() {
             urlSession.invalidateAndCancel(); preferences.removePersistentDomain(forName: suite)
@@ -92,6 +93,59 @@ final class CredentialLifecycleTests: XCTestCase {
     private func wait(_ predicate: () async -> Bool) async throws {
         for _ in 0..<300 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
         XCTFail("Timed out waiting for controlled credential operation")
+    }
+
+    func testRememberedHomeLoginUsesMissingSessionAndHonorsExplicitLogout() async throws {
+        let f = try Fixture(); defer { f.clean() }
+        let origin = try XCTUnwrap(URL(string: "https://credentials.invalid"))
+        f.preferences.set(origin.absoluteString, forKey: "connection.server")
+        await f.access.configure(delayLoad: false)
+        let login = HomeLogin(server: origin, username: "reader", readPassword: { "synthetic" })
+        let model = try f.model(restore: true, homeLogin: login)
+        try await wait { model.session != nil }
+        XCTAssertEqual(model.username, "reader")
+        XCTAssertEqual(model.password, "")
+        XCTAssertFalse(f.preferences.dictionaryRepresentation().values.contains { ($0 as? String) == "synthetic" })
+        model.logout()
+        try await wait { !model.connectionBusy }
+        let reopened = try f.model(restore: true, homeLogin: login)
+        XCTAssertNil(reopened.session)
+        XCTAssertFalse(reopened.restoringSession)
+        XCTAssertTrue(f.preferences.bool(forKey: HomeLogin.signedOutKey))
+        await reopened.login()
+        XCTAssertNotNil(reopened.session)
+        XCTAssertFalse(f.preferences.bool(forKey: HomeLogin.signedOutKey))
+        reopened.showLocalLibrary()
+    }
+
+    func testExpiredSavedSessionRefreshesOnceFromRememberedAccount() async throws {
+        let f = try Fixture(); defer { f.clean() }
+        _ = try f.seedConnected()
+        let login = HomeLogin(server: URL(string: "https://credentials.invalid")!, username: "owner",
+                              readPassword: { "synthetic" })
+        let model = try f.model(restore: true, homeLogin: login)
+        try await wait { await f.access.loadCount == 1 }
+        await f.access.finishLoad(.success(saved("stale")))
+        try await wait { model.session?.sessionToken == "stale" }
+        model.reportConnection(SyncFailure.http(code: 401))
+        try await wait { model.session?.sessionToken == "token-1" }
+        model.reportConnection(SyncFailure.http(code: 401))
+        await Task.yield()
+        XCTAssertNil(model.session)
+        let count = await f.access.saveCount
+        XCTAssertEqual(count, 1)
+        model.showLocalLibrary()
+    }
+
+    func testRememberedPasswordNeverReadForAnotherServer() async throws {
+        let f = try Fixture(); defer { f.clean() }
+        let login = HomeLogin(server: URL(string: "https://credentials.invalid")!, username: "owner",
+                              readPassword: { XCTFail("Unexpected keychain read"); return "synthetic" })
+        let model = try f.model(restore: false, homeLogin: login)
+        model.server = "https://another.invalid"
+        await model.login()
+        XCTAssertNil(model.session)
+        XCTAssertNotNil(model.connectionError)
     }
 
     func testDelayedRestoreLeavesOfflineLibraryEditableAndKeepsSelection() async throws {

@@ -26,15 +26,19 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>TLHomeHost</key>
+	<string>$(TL_HOME_HOST)</string>
+	<key>TLHomeCA</key>
+	<string>$(TL_HOME_CA)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>录制语音便签并插入到笔记中。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>连接你设置的局域网服务器，同步书籍、论文、笔记和附件。</string>
+	<string>连接家里的 Mac，在同一 Wi-Fi 内同步藏书、阅读进度和批注。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>将相册图片作为便签插入到笔记中。</string>
 	<key>UILaunchScreen</key>

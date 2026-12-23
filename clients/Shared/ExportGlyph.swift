@@ -69,7 +69,7 @@ struct InkButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(LibraryPalette.ink.opacity(prominent ? 0 : 0.28), lineWidth: 1)
             }
-            .opacity(configuration.isPressed ? 0.84 : 1)
+            .inkPress(configuration.isPressed)
             .layoutPriority(1)
     }
 }

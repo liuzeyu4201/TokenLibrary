@@ -2,9 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接家里的 Mac，在同一 Wi-Fi 内同步藏书、阅读进度和批注。</string>
+	<key>TLHomeHost</key>
+	<string>$(TL_HOME_HOST)</string>
+	<key>TLHomeCA</key>
+	<string>$(TL_HOME_CA)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 </dict>

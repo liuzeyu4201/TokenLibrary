@@ -10,6 +10,38 @@ final class FamilyShelfTests: XCTestCase {
                         status: .synced, annotationsJSON: "[]", metadataJSON: try metadata.json())
     }
 
+    func testFeaturedPrefersReadingThenRecentBooksAndNeverDuplicatesNotes() throws {
+        var recent = CatalogMetadata()
+        recent.importedAt = Date(timeIntervalSince1970: 40)
+        var current = CatalogMetadata()
+        current.category = .book
+        current.readingStatus = .reading
+        var note = try book("in-progress", current)
+        note.kind = .md
+        var journal = try book("journal")
+        journal.kind = .md
+        let books = try [book("older"), book("recent", recent), note, journal]
+        XCTAssertEqual(ShelfIndex(books).featured.map(\.id), ["in-progress", "recent", "older", "journal"])
+        let full = try ShelfIndex(books + (1...8).map { try book("extra-\($0)") }).featured
+        XCTAssertEqual(full.count, 5)
+        XCTAssertEqual(Set(full.map(\.id)).count, 5)
+        XCTAssertTrue(ShelfIndex().featured.isEmpty)
+    }
+
+    func testFanWrapsInBothDirectionsWithOneCenterAndNoOverlappingSlots() {
+        for count in 1...5 {
+            for focus in 0..<count {
+                let slots = (0..<count).map { BookFan.slot($0, focus: focus, count: count) }
+                XCTAssertEqual(slots[focus], 0)
+                XCTAssertEqual(Set(slots).count, count)
+                XCTAssertTrue(slots.allSatisfy { abs($0) <= 2 })
+                let next = BookFan.step(1, from: focus, count: count)
+                XCTAssertEqual(next, focus == count - 1 ? 0 : focus + 1)
+                XCTAssertEqual(BookFan.step(-1, from: next, count: count), focus)
+            }
+        }
+    }
+
     func testOldBooksAreNotImplicitlyWantedAndInactiveItemsStayOffTheShelf() throws {
         var wanted = CatalogMetadata()
         wanted.wantToRead = true

@@ -14,8 +14,9 @@ import (
 var ErrBusy = errors.New("maintenance already running")
 
 type Runner struct {
-	S  *store.Store
-	mu sync.Mutex
+	S        *store.Store
+	mu       sync.Mutex
+	replicas []chan struct{}
 }
 
 // Retention runs independently of successful backups. Restart catches up only the latest due day.
@@ -23,6 +24,8 @@ func (r *Runner) Loop(ctx context.Context) {
 	if err := r.recoverInterrupted(ctx); err != nil {
 		log.Printf("jobs recovery: %v", err)
 	}
+	waitReplicas := r.startReplicaWorkers(ctx)
+	defer waitReplicas()
 	retentionInterval := r.S.Cfg.RetentionInterval
 	if retentionInterval <= 0 {
 		retentionInterval = 5 * time.Minute
@@ -245,7 +248,17 @@ func (r *Runner) runBackup(parent context.Context, scheduled time.Time, attempt 
 	if err = CleanupExpiredBackups(ctx, r.S, time.Now()); err != nil {
 		return err
 	}
-	return createBackup(ctx, r.S)
+	if err = createBackup(ctx, r.S); err == nil {
+		// The workers only read committed snapshots. Never wait for a disk
+		// or a network mount while holding the library's write lock.
+		for _, wake := range r.replicas {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	return err
 }
 func waitWriteLock(ctx context.Context, s *store.Store) error {
 	timer := time.NewTicker(25 * time.Millisecond)

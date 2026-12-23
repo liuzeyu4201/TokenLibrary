@@ -55,6 +55,8 @@ struct CatalogWorkspaceView: View {
     var onOpenSource: ((LibraryDocument, Int?, String?) -> Void)? = nil
     var currentDeviceID: String? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Namespace private var sections
     @State private var section: CatalogSection = .all
     @State private var query = ""
     @State private var filters = CatalogViewFilters()
@@ -88,20 +90,28 @@ struct CatalogWorkspaceView: View {
                             Label(item.title, ink: item.symbol)
                                 .font(.subheadline)
                                 .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(section == item ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.07), in: Capsule())
+                                .background {
+                                    if section == item {
+                                        Capsule().fill(LibraryPalette.selected)
+                                            .matchedGeometryEffect(id: "section", in: sections)
+                                    } else {
+                                        Capsule().fill(Color.secondary.opacity(0.07))
+                                    }
+                                }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ShelfButtonStyle())
                         .accessibilityAddTraits(section == item ? .isSelected : [])
                     }
                 }
                 .padding()
+                .animation(reduced ? nil : LibraryMotion.turn, value: section)
             }
             if let topicID, let topic = documents.first(where: { $0.id == topicID }) {
                 HStack {
                     Label(topic.catalogTitle, ink: "square.stack.3d.up")
                     Spacer()
                     Button("查看全部") { self.topicID = nil }
-                }.padding(.horizontal).padding(.bottom, 8)
+                }.padding(.horizontal).padding(.bottom, 8).printEntrance()
             }
             if hasSelection {
                 HStack(alignment: .top, spacing: 12) {

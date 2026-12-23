@@ -159,6 +159,13 @@ func (e *Engine) Apply(ctx context.Context, env Envelope, principal string, inpu
 		return OpResult{}, err
 	}
 
+	// Only the server-side home adapter can select this principal. Resolve the
+	// patch after idempotency replay and under the same library lock as the write.
+	if principal == "home" {
+		if res, err := e.prepareHomeWrite(ctx, tx, &env, objID); err != nil {
+			return res, err
+		}
+	}
 	res, err := e.dispatch(ctx, tx, env, opID, objID, epoch, seq, inputHash[:], principal)
 	if err != nil || res.HTTP >= 400 {
 		if res.HTTP == 0 {

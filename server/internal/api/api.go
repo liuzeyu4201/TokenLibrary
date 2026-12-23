@@ -24,6 +24,7 @@ import (
 	"tokenlibrary/internal/jobs"
 	"tokenlibrary/internal/names"
 	"tokenlibrary/internal/pdfcheck"
+	"tokenlibrary/internal/storage"
 	"tokenlibrary/internal/store"
 	"tokenlibrary/internal/synceng"
 )
@@ -56,6 +57,9 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 	r.GET("/health/ready", sv.ready)
 
 	v1 := r.Group("/api/v1")
+	if cfg.HomeAPI {
+		sv.registerHomeAPI(v1)
+	}
 	v1.POST("/auth/login", sv.login)
 	v1.POST("/auth/logout", sv.requireSession, sv.logout)
 	v1.GET("/meta", sv.requireSession, sv.meta)
@@ -193,6 +197,30 @@ func (s *Server) requireUpload(c *gin.Context) {
 	c.Next()
 }
 
+func (s *Server) checkPassword(c *gin.Context, username, password string) bool {
+	// ClientIP uses X-Forwarded-For only after SetTrustedProxies names that peer.
+	if err := s.Logins.Acquire(c.ClientIP()); err != nil {
+		if errors.Is(err, authn.ErrVerifyBusy) {
+			logAuth("busy", "password_verification", c.ClientIP())
+			c.Header("Retry-After", "1")
+			c.JSON(429, errBody(c, "BUSY", "password verification busy", true))
+			return false
+		}
+		logAuth("rate_limited", "login_attempts", c.ClientIP())
+		c.Header("Retry-After", "900")
+		c.JSON(429, errBody(c, "RATE_LIMITED", "too many login attempts", false))
+		return false
+	}
+	ok := username == s.Cfg.AdminUsername && authn.VerifyPassword(s.Cfg.AdminPasswordHash, password)
+	s.Logins.Release(c.ClientIP(), !ok)
+	if !ok {
+		logAuth("failure", "credentials", c.ClientIP())
+		c.JSON(401, errBody(c, "UNAUTHORIZED", "invalid credentials", false))
+		return false
+	}
+	return true
+}
+
 func (s *Server) login(c *gin.Context) {
 	var req struct {
 		Username   string `json:"username"`
@@ -205,24 +233,7 @@ func (s *Server) login(c *gin.Context) {
 		c.JSON(422, errBody(c, "VALIDATION", "body", false))
 		return
 	}
-	// ClientIP uses X-Forwarded-For only after SetTrustedProxies names that peer.
-	if err := s.Logins.Acquire(c.ClientIP()); err != nil {
-		if errors.Is(err, authn.ErrVerifyBusy) {
-			logAuth("busy", "password_verification", c.ClientIP())
-			c.Header("Retry-After", "1")
-			c.JSON(429, errBody(c, "BUSY", "password verification busy", true))
-			return
-		}
-		logAuth("rate_limited", "login_attempts", c.ClientIP())
-		c.Header("Retry-After", "900")
-		c.JSON(429, errBody(c, "RATE_LIMITED", "too many login attempts", false))
-		return
-	}
-	ok := req.Username == s.Cfg.AdminUsername && authn.VerifyPassword(s.Cfg.AdminPasswordHash, req.Password)
-	s.Logins.Release(c.ClientIP(), !ok)
-	if !ok {
-		logAuth("failure", "credentials", c.ClientIP())
-		c.JSON(401, errBody(c, "UNAUTHORIZED", "invalid credentials", false))
+	if !s.checkPassword(c, req.Username, req.Password) {
 		return
 	}
 	did, err := uuid.Parse(req.DeviceID)
@@ -412,6 +423,9 @@ func (s *Server) getObject(c *gin.Context) {
 		return
 	}
 	b, _ := canon.Encode(obj)
+	if rev, ok := obj["revision"].(string); ok {
+		c.Header("ETag", strconv.Quote(rev))
+	}
 	h := sha256.Sum256(b)
 	c.JSON(200, gin.H{"data": gin.H{"snapshot": json.RawMessage(b), "hash": hex.EncodeToString(h[:])}, "requestId": reqID(c)})
 }
@@ -555,7 +569,6 @@ func (s *Server) importFile(c *gin.Context) {
 		sum              [32]byte
 		bodySize         int64
 		bid              uuid.UUID
-		dst              string
 		stagedPath       string
 		passwordRequired bool
 	)
@@ -569,12 +582,7 @@ func (s *Server) importFile(c *gin.Context) {
 		bodySize = int64(len(body))
 	} else {
 		bid = uuid.NewSHA1(opID, []byte("import-blob"))
-		dst = store.BlobPath(s.Cfg.DataRoot, bid)
-		if err = os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
-			c.JSON(500, errBody(c, "INTERNAL", "blob directory", false))
-			return
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(dst), ".import-*")
+		tmp, err := os.CreateTemp(filepath.Join(s.Cfg.DataRoot, "files", "staging"), ".import-*")
 		if err != nil {
 			c.JSON(500, errBody(c, "INTERNAL", "blob temp", false))
 			return
@@ -676,7 +684,7 @@ func (s *Server) importFile(c *gin.Context) {
 			c.JSON(503, errBody(c, "UNAVAILABLE", "blob", true))
 			return
 		}
-		if err = os.Rename(stagedPath, dst); err != nil {
+		if err = s.S.Originals.Publish(c.Request.Context(), storage.Describe(s.S.LibID, bid, sum[:], bodySize, mime), stagedPath); err != nil {
 			c.JSON(500, errBody(c, "INTERNAL", "blob write", false))
 			return
 		}
