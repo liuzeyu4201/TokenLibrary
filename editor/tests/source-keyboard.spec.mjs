@@ -9,7 +9,7 @@ async function openSource(page) {
     window.changes = [];
     window.addEventListener('tl-change', event => window.changes.push(event.detail));
   }, original);
-  await page.getByRole('button', { name: '源码', exact: true }).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   const source = page.getByRole('textbox', { name: 'Markdown 源码' });
   await source.focus();
   await page.keyboard.press('ControlOrMeta+End');
@@ -23,7 +23,7 @@ test('source keyboard Tab indents but Shift-Tab leaves without editing', async (
   await expect(source).toHaveValue(original + '    ');
   await page.keyboard.press('Shift+Tab');
   await expect(source).not.toBeFocused();
-  await expect(page.getByRole('button', { name: '流程图', exact: true })).toBeFocused();
+  await expect(page.locator('#insert-menu summary')).toBeFocused();
   await expect(source).toHaveValue(original + '    ');
   expect(await page.evaluate(() => window.changes)).toEqual([original + '    ']);
 });
@@ -53,11 +53,11 @@ test('source keyboard escape is cleared by typing, blur, mode changes, remote up
     if (reset === 'typing') {
       await page.keyboard.type('x'); expected += 'x';
     } else if (reset === 'blur') {
-      await page.getByRole('button', { name: '源码', exact: true }).focus();
+      await page.getByRole('combobox',{name:'编辑模式'}).focus();
       await source.focus();
     } else if (reset === 'mode') {
-      await page.getByRole('button', { name: '阅读', exact: true }).click();
-      await page.getByRole('button', { name: '源码', exact: true }).click();
+      await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
+      await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
       await source.focus();
     } else if (reset === 'remote') {
       expected = original.replace('Keyboard route', 'Remote keyboard route');
@@ -96,7 +96,7 @@ test('source keyboard escape route is discoverable without changing the saved bo
   const source = await openSource(page);
   await expect(source).toHaveAccessibleDescription(/Esc 后按 Tab 可离开源码区/);
   await expect(page.locator('#source-keyboard-help')).toBeVisible();
-  await page.getByRole('button', { name: '阅读', exact: true }).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#source-keyboard-help')).toBeHidden();
   expect(await page.evaluate(() => window.tlGetMarkdown())).toBe(original);
   expect(await page.evaluate(() => window.changes)).toEqual([]);

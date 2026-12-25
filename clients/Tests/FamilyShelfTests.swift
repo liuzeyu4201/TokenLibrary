@@ -10,35 +10,45 @@ final class FamilyShelfTests: XCTestCase {
                         status: .synced, annotationsJSON: "[]", metadataJSON: try metadata.json())
     }
 
-    func testFeaturedPrefersReadingThenRecentBooksAndNeverDuplicatesNotes() throws {
+    func testThreeDestinationsKeepUnclassifiedFilesAndSeparatePlainNotes() throws {
+        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记"])
         var recent = CatalogMetadata()
         recent.importedAt = Date(timeIntervalSince1970: 40)
-        var current = CatalogMetadata()
-        current.category = .book
-        current.readingStatus = .reading
-        var note = try book("in-progress", current)
+        recent.inbox = true
+        recent.topicIDs = ["topic"]
+        var note = try book("journal", recent)
         note.kind = .md
-        var journal = try book("journal")
-        journal.kind = .md
-        let books = try [book("older"), book("recent", recent), note, journal]
-        XCTAssertEqual(ShelfIndex(books).featured.map(\.id), ["in-progress", "recent", "older", "journal"])
-        let full = try ShelfIndex(books + (1...8).map { try book("extra-\($0)") }).featured
-        XCTAssertEqual(full.count, 5)
-        XCTAssertEqual(Set(full.map(\.id)).count, 5)
-        XCTAssertTrue(ShelfIndex().featured.isEmpty)
+        let index = try ShelfIndex([book("old"), book("new", recent), note])
+        XCTAssertEqual(index.results(for: .all).map(\.id), ["new", "old"])
+        XCTAssertEqual(index.notes.map(\.id), ["journal"])
+        XCTAssertEqual(Set(index.results(for: .topic("topic")).map(\.id)), ["new", "journal"])
+        XCTAssertEqual(Set(index.results(for: .inbox).map(\.id)), ["new", "journal"])
+        XCTAssertNil(index.resume)
     }
 
-    func testFanWrapsInBothDirectionsWithOneCenterAndNoOverlappingSlots() {
-        for count in 1...5 {
-            for focus in 0..<count {
-                let slots = (0..<count).map { BookFan.slot($0, focus: focus, count: count) }
-                XCTAssertEqual(slots[focus], 0)
-                XCTAssertEqual(Set(slots).count, count)
-                XCTAssertTrue(slots.allSatisfy { abs($0) <= 2 })
-                let next = BookFan.step(1, from: focus, count: count)
-                XCTAssertEqual(next, focus == count - 1 ? 0 : focus + 1)
-                XCTAssertEqual(BookFan.step(-1, from: next, count: count), focus)
-            }
+    func testOnlyPDFWithValidReadingPositionAppearsInResumeCard() throws {
+        var metadata = CatalogMetadata(category: .book)
+        metadata.readingStatus = .reading
+        metadata.readingPositions = [.init(deviceID: "mac", pageIndex: 1, totalPages: 5, fileHash: "v1")]
+        let valid = try book("active", metadata)
+        var note = try book("note", metadata)
+        note.kind = .md
+        metadata.originalFileHash = "v2"
+        let changed = try book("changed", metadata)
+        XCTAssertNil(ShelfIndex([note,changed]).resume)
+        XCTAssertEqual(ShelfIndex([note,valid,changed]).resume?.id, valid.id)
+    }
+
+    func testReadingStatusDistinguishesUnreadFromExplicitWishes() throws {
+        var metadata = CatalogMetadata()
+        XCTAssertEqual(ShelfReadingChoice(metadata), .unread)
+        for choice in [ShelfReadingChoice.wanted, .reading, .finished, .reference, .wanted, .unread] {
+            choice.apply(to: &metadata)
+            XCTAssertEqual(ShelfReadingChoice(metadata), choice)
+            let index = try ShelfIndex([book("test", metadata)])
+            XCTAssertEqual(index.wanted.count, choice == .wanted ? 1 : 0)
+            XCTAssertEqual(index.finished.count, choice == .finished ? 1 : 0)
+            XCTAssertEqual(index.reading.count, choice == .reading ? 1 : 0)
         }
     }
 
@@ -54,7 +64,7 @@ final class FamilyShelfTests: XCTestCase {
         XCTAssertEqual(shelf.books.map(\.title), ["wanted", "original"])
         XCTAssertEqual(shelf.wanted.map(\.id), ["wanted"])
         XCTAssertTrue(shelf.downloaded.isEmpty)
-        XCTAssertTrue(shelf.recommended.isEmpty)
+        XCTAssertEqual(shelf.results(for: .archived).map(\.id), ["archived"])
         XCTAssertNotNil(shelf.items["archived"])
         XCTAssertNil(shelf.items["removed"])
     }
@@ -89,7 +99,7 @@ final class FamilyShelfTests: XCTestCase {
             $0.recommendation = "给周末的你"
             $0.recommendedAt = Date()
         }
-        XCTAssertEqual(ShelfIndex([added]).recommended.first?.metadata.recommendation, "给周末的你")
+        XCTAssertEqual(ShelfIndex([added]).books.first?.metadata.recommendation, "给周末的你")
         let read = try store.recordCatalogReadingPosition(id: item.id, deviceID: "test", pageIndex: 2, totalPages: 10, fileHash: "v1")
         XCTAssertNil(read.catalog.wantToRead)
         XCTAssertEqual(read.catalog.readingStatus, .reading)
@@ -97,7 +107,7 @@ final class FamilyShelfTests: XCTestCase {
             $0.recommendation = nil
             $0.recommendedAt = nil
         }
-        XCTAssertTrue(ShelfIndex([removed]).recommended.isEmpty)
+        XCTAssertNil(ShelfIndex([removed]).books.first?.metadata.recommendation)
         XCTAssertNil(removed.catalog.recommendedAt)
         XCTAssertTrue(removed.metadataJSON.contains("preserve"))
         XCTAssertEqual(removed.catalog.readingPositions.first?.pageIndex, 2)

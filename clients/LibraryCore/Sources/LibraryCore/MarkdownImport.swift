@@ -31,7 +31,7 @@ public enum MarkdownImportError: LocalizedError {
 extension DocumentStore {
     /// Import actual image/audio references with the note. Plain relative links
     /// never authorize reading neighboring files such as configuration secrets.
-    public func importMarkdownFile(url: URL, parentID: String) throws -> MarkdownImportResult {
+    public func importMarkdownFile(url: URL, parentID: String, inbox: Bool = true) throws -> MarkdownImportResult {
         guard url.isFileURL, ["md", "markdown"].contains(url.pathExtension.lowercased()) else { throw MarkdownImportError.invalidFile }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -109,7 +109,7 @@ extension DocumentStore {
             mapping[destination] = asset.path
         }
         if parsed.hasRawHTML { warnings.insert("原始 HTML 已保留；其中的媒体引用不会自动复制，请检查图片或音频是否仍可访问。") }
-        var metadata = CatalogMetadata(category: .note, inbox: true)
+        var metadata = CatalogMetadata(category: .note, inbox: inbox)
         metadata.originalFilename = filename; metadata.originalFileHash = BlobIntegrity.sha256(sourceData); metadata.importedAt = Date()
         let document = LibraryDocument(id: UUID().uuidString.lowercased(), kind: .md, parentId: parentID,
             name: FileNames.stored(filename, kind: .md), markdown: try parsed.replacingDestinations(mapping), pdfPath: nil,

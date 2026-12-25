@@ -94,6 +94,21 @@ final class LibraryImportPickerTests: XCTestCase {
         XCTAssertEqual(try current.result.get(), .markdownFolder(directory))
     }
 
+    func testExplicitDestinationIsIndependentOfBrowserButLateCallbacksRemainGuarded() throws {
+        let (model, directory) = try fixture()
+        let file = directory.appendingPathComponent("book.pdf")
+        var picker = LibraryImportPickerState()
+        picker.present(.files, store: model.store, parentID: "last-folder", destination: "root")
+        let first = try XCTUnwrap(picker.request)
+        let selection = try XCTUnwrap(picker.complete(.success([file]), requestID: first.id,
+                                                      store: model.store, parentID: "last-folder"))
+        XCTAssertEqual(selection.request.destination, "root")
+        XCTAssertEqual(try selection.result.get(), .file(file))
+        picker.present(.files, store: model.store, parentID: "last-folder", destination: "root")
+        let second = try XCTUnwrap(picker.request)
+        XCTAssertNil(picker.complete(.success([file]), requestID: second.id, store: model.store, parentID: "root"))
+    }
+
     func testWorkspaceOrDestinationChangeDiscardsLateSelection() throws {
         let (model, directory) = try fixture()
         let another = try DocumentStore(directory: directory.appendingPathComponent("other-library"))

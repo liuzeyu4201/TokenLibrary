@@ -9,19 +9,24 @@
 </head>
 <body>
   <header class="editor-toolbar">
-    <nav aria-label="编辑模式" class="mode-picker">
-      <button type="button" data-mode="edit" aria-pressed="true">排版</button>
-      <button type="button" data-mode="source" aria-pressed="false">源码</button>
-      <button type="button" data-mode="read" aria-pressed="false">阅读</button>
-    </nav>
+    <select id="mode-picker" aria-label="编辑模式">
+      <option value="edit">排版</option>
+      <option value="read">阅读</option>
+      <option value="source">源码</option>
+    </select>
     <div id="format-tools" role="toolbar" aria-label="文本格式">
       <button type="button" data-command="heading" aria-label="二级标题">H2</button>
       <button type="button" data-command="bold" aria-label="加粗"><b>B</b></button>
       <button type="button" data-command="italic" aria-label="斜体"><i>I</i></button>
       <button type="button" data-command="list" aria-label="无序列表">列表</button>
-      <button type="button" id="insert-image">图片</button>
-      <button type="button" id="insert-math">公式</button>
-      <button type="button" id="insert-diagram">流程图</button>
+      <details id="insert-menu">
+        <summary>插入</summary>
+        <div>
+          <button type="button" id="insert-image">图片</button>
+          <button type="button" id="insert-math">公式</button>
+          <button type="button" id="insert-diagram">流程图</button>
+        </div>
+      </details>
     </div>
   </header>
   <p id="error" role="alert" hidden></p>
