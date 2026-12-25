@@ -79,7 +79,7 @@ final class AppModel: ObservableObject {
         return .standard
     }()
     @Published var session: LoginResult?
-    private let preferences:UserDefaults
+    fileprivate let preferences:UserDefaults
     @Published var username = "token"
     @Published var password = ""
     @Published var server = ""
@@ -2049,10 +2049,6 @@ typealias ViewRepresentable = UIViewRepresentable
 typealias ViewRepresentable = NSViewRepresentable
 #endif
 
-final class PDFViewHandle {
-    weak var view: PDFView?
-}
-
 struct PDFReaderView: View {
     private enum ReaderField: Hashable { case page, search }
     @FocusState private var focusedField: ReaderField?
@@ -2060,7 +2056,10 @@ struct PDFReaderView: View {
     @ObservedObject var model: AppModel
     let store:DocumentStore
     @State private var pdfDoc: PDFDocument?
-    @State private var handle = PDFViewHandle()
+    @StateObject private var handle = PDFViewHandle()
+    @State private var showFind = false
+    @State private var focusedReading = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var commentPresented = false
     @State private var commentDraft = ""
     @State private var hint = ""
@@ -2132,9 +2131,11 @@ struct PDFReaderView: View {
     }
     private var readerContent:some View {
         VStack(spacing:0) {
-            readerControls
+            if !focusedReading && pdfDoc != nil {
+                readerControls
+                if showFind { pdfSearchControls }
+            }
             if let pageInputError { Text(pageInputError).font(.callout).foregroundStyle(.red).padding(.horizontal,10).padding(.bottom,8).accessibilityIdentifier("pdf-page-input-error") }
-            if !searchMatches.isEmpty { searchControls }
             if let position=readingState.suggestion { resumeControls(position) }
             if annotations.contains(where: { $0.needsPlacementReview(for:document?.pdfBlobId) }) {
                 HStack {
@@ -2142,55 +2143,165 @@ struct PDFReaderView: View {
                     Button("查看待核对批注") { annotationDocument=document;annotationsPresented=true }
                 }.font(.caption).padding(8)
             }
-            if !hint.isEmpty { Text(hint).font(.footnote).foregroundStyle(LibraryPalette.muted).padding(8) }
-            PDFKitView(pdfDoc:$pdfDoc,handle:handle,initialPage:initialPage,onPageChange:pageChanged,onInstalled:installedPDF)
+            if !hint.isEmpty && !hint.hasPrefix("已保存") {
+                Text(hint).font(.footnote).foregroundStyle(LibraryPalette.muted).padding(8)
+            }
+            PDFKitView(pdfDoc:$pdfDoc,handle:handle,initialPage:initialPage,onPageChange:{ doc, index in
+                if index != pageNumber - 1 { pageChanged(doc, index) }
+            },onInstalled:installedPDF)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if pdfDoc == nil && hint.isEmpty { ProgressView("正在打开 PDF…") }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if focusedReading {
+                        Button { setFocus(false) } label: {
+                            HStack {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                Text("\(pageNumber) / \(totalPages)").monospacedDigit()
+                            }
+                            .font(.callout.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
+                        }.buttonStyle(.plain).help("退出专注阅读").accessibilityLabel("退出专注阅读")
+                            .keyboardShortcut(.cancelAction).padding(16)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if hint.hasPrefix("已保存") {
+                        Text(hint).font(.callout).foregroundStyle(.white)
+                            .padding(.horizontal,16).padding(.vertical,10)
+                            .background(LibraryPalette.evergreen, in: Capsule()).padding(18)
+                            .allowsHitTesting(false).transition(.opacity)
+                            .task(id: hint) {
+                                try? await Task.sleep(for: .seconds(2.5))
+                                if !Task.isCancelled { hint = "" }
+                            }
+                    }
+                }
+        }
+        .background(LibraryPalette.panel)
+        .background {
+            #if os(macOS)
+            // These commands remain reachable with the controls tucked away.
+            ZStack {
+                Button("舒适阅读") { handle.choose(.comfortable) }.keyboardShortcut("0")
+                Button("实际大小") { handle.setScale(1) }.keyboardShortcut("1")
+                Button("放大") { handle.step(increase: true) }.keyboardShortcut("+")
+                Button("查找") { openFind() }.keyboardShortcut("f")
+                if focusedReading {
+                    Button("放大") { handle.step(increase: true) }.keyboardShortcut("=")
+                    Button("缩小") { handle.step(increase: false) }.keyboardShortcut("-")
+                }
+            }.frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            #endif
         }
     }
     private var readerControls:some View {
-        ViewThatFits(in:.horizontal) {
-            HStack { pageControls;Spacer(minLength:16);pdfSearchControls }
-            VStack(spacing:8) { pageControls;pdfSearchControls }
+        HStack(spacing: 4) {
+            pageControls
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    PDFModePicker(handle: handle)
+                    Divider().frame(height: 18)
+                }.fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+            PDFZoomTools(handle: handle)
+            Spacer(minLength: 0)
+            ReaderIconButton(icon: "magnifyingglass", title: "在 PDF 中查找", selected: showFind) {
+                if showFind { closeFind() } else { openFind() }
+            }
+            #if os(macOS)
+            ReaderIconButton(icon: "arrow.up.left.and.arrow.down.right", title: "专注阅读") { setFocus(true) }
+            #endif
         }
-        .padding(10)
-        .background(LibraryPalette.panel)
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .background(LibraryPalette.paper)
         .overlay(alignment: .bottomLeading) {
             if totalPages > 0 {
-                ReadingProgress(fraction: Double(pageNumber) / Double(totalPages))
-                    .frame(height: 2)
+                ReadingProgress(fraction: Double(pageNumber) / Double(totalPages)).frame(height: 2)
             }
         }
     }
     private var pageControls:some View {
-        HStack {
-            Button { goTo(pageNumber-2) } label: { InkGlyph(name: "chevron.left").frame(width: 16, height: 16) }
-                .disabled(pageNumber<=1).accessibilityLabel("上一页")
-            TextField("页码",text:$pageInput).frame(width:48).multilineTextAlignment(.center)
+        let first = handle.mode.leadingPage(pageNumber - 1)
+        return HStack(spacing: 2) {
+            ReaderIconButton(icon: "chevron.left", title: "上一页") { goTo(first - handle.mode.stride) }
+                .disabled(first == 0)
+            TextField("页码",text:$pageInput).textFieldStyle(.plain)
+                .multilineTextAlignment(.center)
+                .frame(width: 36, height: 28)
+                .background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 7))
                 .focused($focusedField,equals:.page)
+                .accessibilityLabel("前往输入页码")
                 #if canImport(UIKit)
                 .keyboardType(.numberPad)
                 #endif
                 .onSubmit(submitPageInput)
-            Button("前往",action:submitPageInput)
-                .accessibilityLabel("前往输入页码")
-            Text("/ \(totalPages)").foregroundStyle(LibraryPalette.muted)
-            Button { goTo(pageNumber) } label: { InkGlyph(name: "chevron.right").frame(width: 16, height: 16) }
-                .disabled(pageNumber>=totalPages).accessibilityLabel("下一页")
-        }.fixedSize(horizontal:true,vertical:false)
+            if focusedField == .page {
+                ReaderIconButton(icon: "arrow.turn.down.left", title: "前往", action: submitPageInput)
+            } else {
+                Text("/ \(totalPages)").foregroundStyle(LibraryPalette.muted).padding(.horizontal, 3)
+            }
+            ReaderIconButton(icon: "chevron.right", title: "下一页") { goTo(first + handle.mode.stride) }
+                .disabled(first + handle.mode.stride >= totalPages)
+        }
+        .font(.system(size: 13, weight: .medium, design: .rounded)).monospacedDigit()
+        .fixedSize(horizontal:true,vertical:false)
+    }
+
+    private func setFocus(_ focused: Bool) {
+        focusedField = nil
+        withAnimation(reduceMotion ? nil : LibraryMotion.fade) { focusedReading = focused }
+    }
+    private func openFind() {
+        focusedReading = false
+        showFind = true
+        focusedField = .search
+    }
+    private func closeFind() {
+        focusedField = nil
+        showFind = false
+        pendingSearch = false
+        searchMatches = []
+        handle.view?.clearSelection()
+        if hint.hasPrefix("没有找到") { hint = "" }
     }
     private var pdfSearchControls:some View {
-        HStack {
-            TextField("在 PDF 中查找",text:$searchText).frame(maxWidth:200)
+        HStack(spacing: 5) {
+            TextField("在 PDF 中查找",text:$searchText)
+                .textFieldStyle(.plain)
                 .focused($focusedField,equals:.search)
-                .onSubmit { focusedField=nil;findText() }
-            Button("查找") { focusedField=nil;findText() }
+                .onSubmit { performFind() }
+                .onChange(of: searchText) { _,_ in
+                    pendingSearch = false
+                    searchMatches = []
+                    handle.view?.clearSelection()
+                }
+                .onAppear { focusedField = .search }
+            if searchMatches.isEmpty {
+                Button("查找", action:performFind).disabled(searchText.isEmpty)
+            } else {
+                Text("\(matchIndex+1) / \(searchMatches.count)").font(.caption.monospacedDigit())
+                ReaderIconButton(icon: "chevron.up", title: "上一处") { advanceMatch(-1) }
+                ReaderIconButton(icon: "chevron.down", title: "下一处") { advanceMatch(1) }
+            }
+            ReaderIconButton(icon: "xmark", title: "关闭查找", action: closeFind).keyboardShortcut(.cancelAction)
         }
+        .padding(.leading, 12).padding(.trailing, 5).padding(.vertical, 2)
+        .frame(maxWidth: 520)
+        .background(LibraryPalette.paper, in: Capsule())
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
-    private var searchControls:some View {
-        HStack {
-            Text("第 \(matchIndex+1) / \(searchMatches.count) 处匹配").inkNumber(matchIndex + 1)
-            Button("下一处") { matchIndex=(matchIndex+1)%searchMatches.count;showMatch() }
-            Button("清除") { searchMatches=[];handle.view?.clearSelection() }
-        }.font(.caption).padding(6)
+    private func performFind() {
+        focusedField = nil
+        if searchMatches.isEmpty { findText() } else { advanceMatch(1) }
+    }
+    private func advanceMatch(_ step: Int) {
+        guard !searchMatches.isEmpty else { return }
+        matchIndex = (matchIndex + step + searchMatches.count) % searchMatches.count
+        showMatch()
     }
     private func resumeControls(_ position:CatalogReadingPosition)->some View {
         HStack {
@@ -2211,6 +2322,9 @@ struct PDFReaderView: View {
                 Button("摘录到笔记",action:beginExcerpt)
             }
             Menu {
+                #if os(iOS)
+                Button(focusedReading ? "退出专注阅读" : "专注阅读") { setFocus(!focusedReading) }
+                #endif
                 Button("资料详情") { inspectorPresented=true }
                 Button("重命名") { model.beginRename(document) }
                 Button("导出含批注 PDF") { model.prepareExport(document) }
@@ -2282,6 +2396,9 @@ struct PDFReaderView: View {
         }.value
         guard !Task.isCancelled, identity == sourceIdentity, store === model.store, model.selectedId == documentId else { return }
         fileHash = hash
+        let zoomKey = PDFZoomSetting.storageKey(workspace: store.root, documentID: document.id,
+                                                version: hash ?? document.pdfBlobId ?? document.id)
+        handle.prepare(defaults: model.preferences, key: zoomKey)
         let source=PDFReadingSource(identity:sourceIdentity,fileHash:fileHash,pageCount:pdf.pageCount)
         let navigation=model.pdfNavigationRequest
         initialPage=readingState.load(source:source,positions:document.catalog.readingPositions,deviceID:model.deviceId,navigation:navigation)
@@ -2347,6 +2464,7 @@ struct PDFReaderView: View {
     func pageChanged(_ observedPDF:PDFDocument,_ index:Int) {
         guard observedPDF === pdfDoc,sourceIsCurrent,store === model.store,let source=readingState.source,
               index >= 0,index < source.pageCount else { return }
+        if let page = observedPDF.page(at: index) { handle.focus(page) }
         pageNumber=index+1;pageInput=String(pageNumber)
         if let event=readingState.visit(index,source:source) { model.savePDFReadingPosition(event,documentID:documentId,store:store) }
     }
@@ -2621,13 +2739,16 @@ struct SettingsView: View {
     }
 }
 
-#if canImport(UIKit)
 private final class PDFLayoutView:PDFView {
     var onLayout:(()->Void)?
+    #if canImport(UIKit)
     override func layoutSubviews() { super.layoutSubviews();onLayout?() }
     override func didMoveToWindow() { super.didMoveToWindow();setNeedsLayout();onLayout?() }
+    #else
+    override func layout() { super.layout();onLayout?() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow();needsLayout=true;onLayout?() }
+    #endif
 }
-#endif
 
 struct PDFKitView: ViewRepresentable {
     @Binding var pdfDoc: PDFDocument?
@@ -2635,7 +2756,7 @@ struct PDFKitView: ViewRepresentable {
     var initialPage:Int = 0
     var onPageChange: (PDFDocument,Int) -> Void = { _,_ in }
     var onInstalled: (PDFDocument) -> Void = { _ in }
-    func makeCoordinator() -> Coordinator { Coordinator(onPageChange:onPageChange) }
+    func makeCoordinator() -> Coordinator { Coordinator(handle:handle,onPageChange:onPageChange) }
     #if canImport(UIKit)
     func makeUIView(context: Context) -> PDFView { make(context) }
     func updateUIView(_ uiView: PDFView, context: Context) { apply(uiView,context) }
@@ -2644,57 +2765,62 @@ struct PDFKitView: ViewRepresentable {
     func updateNSView(_ nsView: PDFView, context: Context) { apply(nsView,context) }
     #endif
     func make(_ context:Context) -> PDFView {
-        #if canImport(UIKit)
         let view=PDFLayoutView()
         view.onLayout={ [weak coordinator=context.coordinator,weak view] in
             guard let view else { return };coordinator?.layoutReady(view)
         }
+        view.autoScales=false
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.displaysAsBook = false
+        view.displaysPageBreaks = true
+        #if canImport(UIKit)
+        view.pageBreakMargins = UIEdgeInsets(top: 5, left: 2, bottom: 5, right: 2)
+        view.backgroundColor = UIColor(LibraryPalette.panel)
         #else
-        let view=PDFView()
+        view.pageBreakMargins = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        view.backgroundColor = NSColor(LibraryPalette.panel)
         #endif
-        view.autoScales=true;view.displayMode = .singlePageContinuous;view.displayDirection = .vertical
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scaled(_:)), name: .PDFViewScaleChanged, object: view)
         handle.view=view
         NotificationCenter.default.addObserver(context.coordinator,selector:#selector(Coordinator.changed(_:)),name:.PDFViewPageChanged,object:view)
         apply(view,context);return view
     }
     func apply(_ view:PDFView,_ context:Context) {
         handle.view=view;context.coordinator.onPageChange=onPageChange
-        if view.document !== pdfDoc {
+        if context.coordinator.requestedDocument !== pdfDoc {
             context.coordinator.installing=true
             let installationID=UUID();context.coordinator.installationID=installationID
-            #if canImport(UIKit)
             let coordinator=context.coordinator
+            coordinator.requestedDocument=pdfDoc
             coordinator.pendingDocument=pdfDoc
-            coordinator.pendingCompletion=onInstalled
+            coordinator.pendingCompletion=pdfDoc == nil ? nil : onInstalled
             coordinator.navigation=pdfDoc.map { PDFInitialLayoutNavigation(targetPage:min(max(0,initialPage),max(0,$0.pageCount-1))) }
             coordinator.navigationScheduled=false
-            view.document=pdfDoc
-            if pdfDoc == nil { coordinator.installing=false }
-            else { view.setNeedsLayout();coordinator.layoutReady(view) }
-            #else
-            view.document=pdfDoc
-            if let page=pdfDoc?.page(at:initialPage) { view.go(to:page) }
-            let installed=pdfDoc,coordinator=context.coordinator,completion=onInstalled
-            DispatchQueue.main.async {
-                guard coordinator.installationID == installationID,view.document === installed else { return }
-                coordinator.installing=false
-                if let installed { completion(installed) }
+            // PDFKit installs a first responder when it adds its scroll view.
+            // Doing this inside updateUIView can re-enter SwiftUI's focus graph.
+            DispatchQueue.main.async { [weak view, weak coordinator] in
+                guard let view, let coordinator, coordinator.installationID == installationID else { return }
+                view.document = coordinator.requestedDocument
+                if view.document == nil { coordinator.installing=false }
+                else { coordinator.layoutReady(view) }
             }
-            #endif
         }
     }
     @MainActor final class Coordinator:NSObject {
         var onPageChange:(PDFDocument,Int)->Void
         var installing=false
         var installationID=UUID()
-        #if canImport(UIKit)
+        let handle: PDFViewHandle
+        weak var requestedDocument: PDFDocument?
         var pendingDocument:PDFDocument?
         var pendingCompletion:((PDFDocument)->Void)?
         var navigation:PDFInitialLayoutNavigation?
         var navigationScheduled=false
 
         func layoutReady(_ view:PDFView) {
-            guard installing,!navigationScheduled,let document=pendingDocument,view.document === document,
+            guard installing else { handle.resized(view);return }
+            guard !navigationScheduled,let document=pendingDocument,view.document === document,
                   let target=navigation?.targetPage,
                   PDFInitialLayoutNavigation.isReady(size:view.bounds.size,attached:view.window != nil) else { return }
             navigationScheduled=true
@@ -2704,17 +2830,23 @@ struct PDFKitView: ViewRepresentable {
                 guard PDFInitialLayoutNavigation.isReady(size:view.bounds.size,attached:view.window != nil) else {
                     self.navigationScheduled=false;return
                 }
-                // UIKit has now supplied the viewport. Finish inner PDF layout
-                // before navigating; assignment-time go(to:) can be reset to p1.
-                view.layoutIfNeeded();view.layoutDocumentView()
-                if let page=document.page(at:target) { view.go(to:page) }
+                #if canImport(UIKit)
+                view.layoutIfNeeded()
+                #else
+                view.layoutSubtreeIfNeeded()
+                #endif
+                if let page=document.page(at:target) { self.handle.install(page: page) }
                 self.confirmLayout(view,document:document,generation:generation)
             }
         }
         private func confirmLayout(_ view:PDFView,document:PDFDocument,generation:UUID) {
             DispatchQueue.main.async { [weak self,weak view] in
                 guard let self,let view,self.installationID == generation,self.installing,view.document === document else { return }
-                let actual=view.currentPage.map { document.index(for:$0) }
+                var actual=view.currentPage.map { document.index(for:$0) }
+                // In a spread PDFKit reports the left page. At low zoom there
+                // can also be several complete pages in a continuous viewport.
+                if let target = self.navigation?.targetPage, let page = document.page(at: target),
+                   view.visiblePages.contains(page) { actual = target }
                 if self.navigation?.observe(page:actual,size:view.bounds.size,attached:view.window != nil) == true {
                     self.navigationScheduled=false;self.installing=false
                     self.pendingDocument=nil;self.navigation=nil
@@ -2726,18 +2858,35 @@ struct PDFKitView: ViewRepresentable {
                 } else {
                     // Let the next real layout retry; do not spin on a detached
                     // or zero-size view or publish its temporary first page.
-                    self.navigationScheduled=false;view.setNeedsLayout()
+                    self.navigationScheduled=false
+                    #if canImport(UIKit)
+                    view.setNeedsLayout()
+                    #else
+                    view.needsLayout = true
+                    #endif
                 }
             }
         }
-        #endif
-        init(onPageChange:@escaping (PDFDocument,Int)->Void) { self.onPageChange=onPageChange }
+        init(handle: PDFViewHandle, onPageChange:@escaping (PDFDocument,Int)->Void) {
+            self.handle=handle
+            self.onPageChange=onPageChange
+        }
+        @objc func scaled(_ notification: Notification) {
+            guard !installing,!handle.adjusting,let view=notification.object as? PDFView else { return }
+            let generation=installationID
+            DispatchQueue.main.async { [weak self,weak view] in
+                guard let self,let view,!self.installing,self.installationID == generation else { return }
+                self.handle.nativeScaleChanged(view)
+            }
+        }
         @objc func changed(_ notification:Notification) {
-            guard !installing,let view=notification.object as? PDFView,let page=view.currentPage,let doc=view.document else { return }
-            let index=doc.index(for:page),installationID=self.installationID,callback=onPageChange
+            guard !installing,!handle.adjusting,let view=notification.object as? PDFView,let doc=view.document else { return }
+            let installationID=self.installationID,callback=onPageChange
             DispatchQueue.main.async {
-                guard !self.installing,self.installationID == installationID,view.document === doc,view.currentPage === page else { return }
-                callback(doc,index)
+                guard !self.installing,self.installationID == installationID,view.document === doc,
+                      let page = self.handle.readingPage(in: view) else { return }
+                self.handle.refitPage()
+                callback(doc,doc.index(for:page))
             }
         }
         deinit { NotificationCenter.default.removeObserver(self) }
