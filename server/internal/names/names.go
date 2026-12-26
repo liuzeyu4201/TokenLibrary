@@ -55,6 +55,8 @@ func SplitKindExt(filename string) (kind, mime string, ok bool) {
 	switch {
 	case strings.HasSuffix(lower, ".md"), strings.HasSuffix(lower, ".markdown"):
 		return "md", "text/markdown", true
+	case strings.HasSuffix(lower, ".epub"):
+		return "epub", "application/epub+zip", true
 	case strings.HasSuffix(lower, ".pdf"):
 		return "pdf", "application/pdf", true
 	}

@@ -143,6 +143,7 @@ extension LibraryDocument {
                                        "name": .string(name), "state": .string(state), "revision": .string(String(revision)),
                                        "metadata": (try? JSONValue.parse(metadataJSON)) ?? .object([:])]
         if kind == .md { value["markdownSource"] = .string(markdown); value["assets"] = (try? JSONValue.parse(assetsJSON)) ?? .array([]) }
+        if kind == .epub { value["epubBlobId"] = originalBlobID.map(JSONValue.string) ?? .null }
         if kind == .pdf {
             value["pdfBlobId"] = pdfBlobId.map(JSONValue.string) ?? .null
             let annotations = ((try? JSONValue.parse(annotationsJSON))?.array ?? []).map { value -> JSONValue in

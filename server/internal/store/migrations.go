@@ -61,5 +61,18 @@ func (s *Store) ensureFeatures(ctx context.Context) error {
 	`); err != nil {
 		return err
 	}
+	// Keep existing original-file references and the baseline fingerprint intact.
+	if _, err = tx.Exec(ctx, `
+		DO $migration$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE version='v5-epub') THEN
+				ALTER TABLE objects DROP CONSTRAINT objects_kind_check;
+				ALTER TABLE objects ADD CONSTRAINT objects_kind_check CHECK (kind IN ('folder','md','pdf','epub'));
+				INSERT INTO app_migrations(version) VALUES ('v5-epub');
+			END IF;
+		END $migration$;
+	`); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

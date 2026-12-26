@@ -36,7 +36,7 @@ library_ai GET 'items?state=trashed'
 library_ai POST "items/$id/restore" --revision 3
 ```
 
-上传时默认放在根目录，也可以给 `--folder` 传文件夹 UUID。下载时使用返回的 `data.snapshot.pdfBlobId`，目标文件必须尚不存在。
+上传时默认放在根目录，也可以给 `--folder` 传文件夹 UUID。下载时使用返回的 `data.snapshot.epubBlobId` 或 `data.snapshot.pdfBlobId`，目标文件必须尚不存在。
 
 ```sh
 upload_key=$(uuidgen)
@@ -78,16 +78,16 @@ curl --noproxy '*' --cacert .local/home/ca.pem --user token \
 | `PATCH /items/{id}` | 按需提交 `name`、`parentId`、`metadata`。用 `markdownSource` 覆盖 Markdown 全文，或用 `append` 原样追加，两者互斥 |
 | `DELETE /items/{id}` | 无请求体，移入回收站，默认保留 7 天（不支持通过 AI 接口立即永久删除）。非空目录须显式加 `?recursive=true`。普通目录连同子项撤下，专题目录会将子项移到上级 |
 | `POST /items/{id}/restore` | 空请求体尝试恢复原位置，也可传 `name`、`parentId`。目标目录不可用时恢复到根目录 |
-| `POST /imports` | 用 `multipart/form-data` 上传一个 `file`，可选 `folderId`。支持 PDF ≤ 50,000,000 字节，Markdown ≤ 5,000,000 字节。重名时自动加后缀 |
-| `GET /blobs/{id}` | 下载 PDF 或附件原件，支持 `Range: bytes=0-4095` 等分段请求 |
+| `POST /imports` | 用 `multipart/form-data` 上传一个 `file`，可选 `folderId`。支持无加密流式 EPUB 和 PDF，各 ≤ 50,000,000 字节，Markdown ≤ 5,000,000 字节。重名时自动加后缀 |
+| `GET /blobs/{id}` | 下载 EPUB、PDF 或附件原件，支持 `Range: bytes=0-4095` 等分段请求 |
 
 列表默认查全库的正常条目，根目录本身不在结果中。查询参数可组合使用。
 
-- `q` 按字面子串匹配名称、标题、作者、标签、ISBN、摘要和 Markdown 正文。PDF 可按名称和书目信息查找，未提取 PDF 正文。
-- `kind` 取 `md`、`folder` 或 `pdf`。`state` 取 `active` 或 `trashed`。
+- `q` 按字面子串匹配名称、标题、作者、标签、ISBN、摘要和 Markdown 正文。EPUB 和 PDF 可按名称和书目信息查找。
+- `kind` 取 `md`、`folder`、`pdf` 或 `epub`。`state` 取 `active` 或 `trashed`。
 - `parentId=root` 列顶层内容，传文件夹 UUID 列直接子项。创建和移动也支持 `parentId`，创建时省略表示根目录。
 - `limit` 默认 30，范围 1 到 100。将响应里的 `nextOffset` 作为下一页的 `offset`，直到它为 `null`。
-- `metadata` 更新时只合并传入的顶层字段，数组整体替换，传 `null` 删除对应字段。重命名、移动和更新书目同样适用于 PDF。
+- `metadata` 更新时只合并传入的顶层字段，数组整体替换，传 `null` 删除对应字段。重命名、移动和更新书目同样适用于 PDF 和 EPUB。
 
 ## 并发修改和重试
 

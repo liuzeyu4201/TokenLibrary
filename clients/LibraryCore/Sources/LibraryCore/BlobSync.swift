@@ -56,10 +56,10 @@ extension SyncClient {
     @discardableResult
     public func downloadOpenedDocument(_ document: LibraryDocument, store: DocumentStore, progress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> Bool {
         var fetched = false
-        if document.kind == .pdf, let blob = document.pdfBlobId {
+        if document.kind.isBookFile, let blob = document.originalBlobID {
             let ready = document.pdfPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
             if !ready {
-                let asset = try await downloadBlob(id: blob, path: "media/\(blob).pdf", expectedHash: nil, expectedSize: nil, mime: "application/pdf", store: store, progress: progress)
+                let asset = try await downloadBlob(id: blob, path: "media/\(blob).\(document.kind.rawValue)", expectedHash: nil, expectedSize: nil, mime: document.kind.originalMIME, store: store, progress: progress)
                 let url = try store.resolveAttachment(path: asset.path)
                 try store.rememberLocalPDFPath(id: document.id, path: url.path, expectedBlobID: blob)
                 fetched = true
@@ -84,7 +84,7 @@ extension SyncClient {
         try await withThrowingTaskGroup(of: Void.self) { group in
             var running = 0
             for snapshot in snapshots {
-                guard snapshot["pdfBlobId"]?.string != nil || snapshot["assets"]?.array?.isEmpty == false else { continue }
+                guard snapshot["epubBlobId"]?.string != nil || snapshot["pdfBlobId"]?.string != nil || snapshot["assets"]?.array?.isEmpty == false else { continue }
                 try Task.checkCancellation()
                 if running == 3 { _ = try await group.next() } else { running += 1 }
                 group.addTask { try await self.downloadAttachments(snapshot: snapshot, store: store) }
@@ -94,6 +94,9 @@ extension SyncClient {
     }
 
     func downloadAttachments(snapshot: DocumentSnapshot, store: DocumentStore) async throws {
+        if let epub = snapshot["epubBlobId"]?.string {
+            _ = try await downloadBlob(id: epub, path: "media/\(epub).epub", expectedHash: nil, expectedSize: nil, mime: EPUBBook.mime, store: store)
+        }
         if let blobId = snapshot["pdfBlobId"]?.string {
             _ = try await downloadBlob(id: blobId, path: "media/\(blobId).pdf", expectedHash: nil, expectedSize: nil, mime: "application/pdf", store: store)
         }
@@ -110,8 +113,8 @@ extension SyncClient {
             let generation = document.localGeneration
             var assets: [LibraryAsset] = []
             var changed = false
-            if document.kind == .pdf, let path = document.pdfPath {
-                let asset = try store.registerAttachment(path: path, mime: "application/pdf")
+            if document.kind.isBookFile, let path = document.originalPath {
+                let asset = try store.registerAttachment(path: path, mime: document.kind.originalMIME)
                 try await uploadAttachment(asset, store: store)
                 if document.pdfBlobId != asset.blobId { document.pdfBlobId = asset.blobId; changed = true }
                 // Annotations keep the previous original's blob id after a replacement.

@@ -55,7 +55,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="下载到新文件，不覆盖已有文件")
     payload = parser.add_mutually_exclusive_group()
     payload.add_argument("--json", help="JSON 对象，传 - 从标准输入读取")
-    payload.add_argument("--file", type=Path, help="上传 PDF 或 Markdown")
+    payload.add_argument("--file", type=Path, help="上传 EPUB、PDF 或 Markdown")
     parser.add_argument("--folder", type=uuid.UUID, help="上传文件的目标文件夹")
     args = parser.parse_args()
     path = target(args.path)
@@ -72,9 +72,9 @@ def main() -> int:
     if args.file:
         name = args.file.name
         if (args.method != "POST" or path != BASE + "imports" or any(c in name for c in '"\r\n\\')
-                or args.file.suffix.lower() not in (".md", ".markdown", ".pdf")
+                or args.file.suffix.lower() not in (".md", ".markdown", ".pdf", ".epub")
                 or not args.file.is_file() or args.file.stat().st_size > 50_000_000):
-            parser.error("请使用 POST imports --file 指定有效的 PDF 或 Markdown 文件。")
+            parser.error("请使用 POST imports --file 指定有效的 EPUB、PDF 或 Markdown 文件。")
         boundary = uuid.uuid4().hex
         headers["Content-Type"] = "multipart/form-data; boundary=" + boundary
         parts = []

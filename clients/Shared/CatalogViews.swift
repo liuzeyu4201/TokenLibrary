@@ -190,7 +190,7 @@ enum CatalogDocumentSelection {
                 guard item.kind == .md, !metadata.archived else { return nil }
             }
             let path = folderPath(for: item, byID: byID, virtualRoots: scope.virtualRoots)
-            let type = metadata.category.title + " · " + (item.kind == .pdf ? "PDF" : "Markdown")
+            let type = metadata.category.title + " · " + (item.kind.isBookFile ? item.kind.formatLabel : "Markdown")
             let title = item.catalogTitle
             return CatalogSelectionCandidate(id: item.id, title: title, filename: item.name, folderPath: path,
                 typeLabel: type, symbol: metadata.category.symbol, archived: metadata.archived,
@@ -550,7 +550,7 @@ struct CatalogInspectorView: View {
                 organizationSection
             }
             if doc.kind != .folder {
-                if doc.kind == .pdf {
+                if doc.kind.isBookFile {
                     DisclosureGroup("各设备阅读位置") { readingSection }
                 }
                 DisclosureGroup("手动摘录") { excerptComposer }
@@ -571,7 +571,7 @@ struct CatalogInspectorView: View {
         .fileImporter(isPresented: $revisionPicker, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { result in
             replacePDFOriginal(result)
         }
-        .navigationTitle(doc.kind == .pdf ? "图书详情" : doc.kind == .md ? "笔记详情" : "专题详情")
+        .navigationTitle(doc.kind.isBookFile ? "图书详情" : doc.kind == .md ? "笔记详情" : "专题详情")
         .task(id: doc.parentId) {
             let map = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             folderPath = CatalogDocumentSelection.folderPath(for: doc, byID: map,
@@ -663,7 +663,7 @@ struct CatalogInspectorView: View {
         let item = ShelfItem(doc)
         return Section {
             HStack(spacing: 16) {
-                if doc.kind == .pdf { Jacket(item: item).frame(width: 80) }
+                if doc.kind.isBookFile { Jacket(item: item).frame(width: 80) }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.title).font(.title2.bold()).textSelection(.enabled)
                     if doc.kind != .folder {
@@ -674,7 +674,7 @@ struct CatalogInspectorView: View {
                 }
             }
             if !doc.catalog.abstract.isEmpty { Text(doc.catalog.abstract).textSelection(.enabled) }
-            if doc.kind == .pdf || [.book, .paper].contains(doc.catalog.category) {
+            if doc.kind.isBookFile || [.book, .paper].contains(doc.catalog.category) {
                 Picker("阅读状态", selection: Binding(get: { ShelfReadingChoice(doc.catalog) }, set: { choice in
                     perform { _ = try store.updateCatalog(id: doc.id) { choice.apply(to: &$0) } }
                 })) {
@@ -731,7 +731,7 @@ struct CatalogInspectorView: View {
                 })) {
                     ForEach(ShelfSwatch.all, id: \.hex) { Text($0.title).tag(CatalogMetadata.normalizedShelfColor($0.hex)) }
                 }
-                if doc.kind == .pdf || doc.catalog.recommendation != nil || [.book, .paper].contains(doc.catalog.category) {
+                if doc.kind.isBookFile || doc.catalog.recommendation != nil || [.book, .paper].contains(doc.catalog.category) {
                     Button(doc.catalog.recommendation == nil ? "写推荐语…" : "编辑推荐语…") {
                         recommendation = doc.catalog.recommendation ?? ""
                         editingRecommendation = true
@@ -893,7 +893,7 @@ struct CatalogInspectorView: View {
     private var sourceSection: some View {
         Section("原件与保存状态") {
             inspectorValue("原文件名", value: doc.catalog.originalFilename.isEmpty ? doc.name : doc.catalog.originalFilename)
-            inspectorValue("本机状态", value: doc.kind == .pdf ? (doc.pdfPath.map { FileManager.default.fileExists(atPath: $0) } == true ? "已保存到本机" : "原件尚未下载") : "正文已保存到本机")
+            inspectorValue("本机状态", value: doc.kind.isBookFile ? (doc.originalPath.map { FileManager.default.fileExists(atPath: $0) } == true ? "已保存到本机" : "原件尚未下载") : "正文已保存到本机")
             inspectorValue("同步状态", value: doc.status.rawValue)
             if !doc.catalog.sourceURL.isEmpty, let url = URL(string: doc.catalog.sourceURL), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 Link("打开来源网站", destination: url)

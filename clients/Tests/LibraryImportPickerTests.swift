@@ -24,7 +24,7 @@ final class LibraryImportPickerTests: XCTestCase {
         var picker = LibraryImportPickerState()
         picker.present(.files, store: model.store, parentID: model.currentFolder)
         let request = try XCTUnwrap(picker.request)
-        XCTAssertEqual(request.mode.allowedContentTypes, [.pdf, .plainText])
+        XCTAssertEqual(request.mode.allowedContentTypes, [.epub, .pdf, .plainText])
         picker.isPresented = false // The system dismisses before calling onCompletion.
         picker.present(.markdownFolder, store: model.store, parentID: model.currentFolder)
         XCTAssertEqual(picker.request?.id, request.id, "An unfinished file request must keep its routing mode")

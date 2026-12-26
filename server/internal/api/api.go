@@ -281,7 +281,7 @@ func (s *Server) meta(c *gin.Context) {
 	c.JSON(200, gin.H{"data": gin.H{
 		"libraryId": s.S.LibID.String(), "epoch": s.S.Epoch.String(), "latestSeq": strconv.FormatInt(seq, 10),
 		"minAvailableSeq": "0", "rootId": s.S.RootID.String(),
-		"limits":      gin.H{"pdfBytes": 50000000, "mdBytes": 5000000, "imageBytes": 20000000},
+		"limits":      gin.H{"epubBytes": 50000000, "pdfBytes": 50000000, "mdBytes": 5000000, "imageBytes": 20000000},
 		"maintenance": maint,
 	}, "requestId": reqID(c)})
 }
@@ -523,7 +523,7 @@ func (s *Server) tombstones(c *gin.Context) {
 func (s *Server) importMeta(c *gin.Context) {
 	c.JSON(200, gin.H{"data": gin.H{
 		"libraryId": s.S.LibID.String(), "epoch": s.S.Epoch.String(),
-		"limits": gin.H{"pdfBytes": 50000000, "mdBytes": 5000000},
+		"limits": gin.H{"epubBytes": 50000000, "pdfBytes": 50000000, "mdBytes": 5000000},
 	}, "requestId": reqID(c)})
 }
 
@@ -685,6 +685,16 @@ func (s *Server) importFile(c *gin.Context) {
 			c.JSON(503, errBody(c, "UNAVAILABLE", "blob", true))
 			return
 		}
+		if kind == "epub" {
+			metadata, err := epubMetadata(stagedPath)
+			if err != nil {
+				c.JSON(422, errBody(c, "VALIDATION", "invalid or unsupported EPUB", false))
+				return
+			}
+			metadata["originalFilename"] = fh.Filename
+			metadata["originalFileHash"] = hex.EncodeToString(sum[:])
+			env.DesiredSnapshot["metadata"] = metadata
+		}
 		if err = s.S.Originals.Publish(c.Request.Context(), storage.Describe(s.S.LibID, bid, sum[:], bodySize, mime), stagedPath); err != nil {
 			c.JSON(500, errBody(c, "INTERNAL", "blob write", false))
 			return
@@ -693,8 +703,13 @@ func (s *Server) importFile(c *gin.Context) {
 			c.JSON(500, errBody(c, "INTERNAL", "blob record", false))
 			return
 		}
-		env.Action = "createPDF"
-		env.DesiredSnapshot["pdfBlobId"] = bid.String()
+		if kind == "epub" {
+			env.Action = "createEPUB"
+			env.DesiredSnapshot["epubBlobId"] = bid.String()
+		} else {
+			env.Action = "createPDF"
+			env.DesiredSnapshot["pdfBlobId"] = bid.String()
+		}
 	}
 	res, err := s.E.Apply(c, env, "upload", input)
 	s.notify(res)

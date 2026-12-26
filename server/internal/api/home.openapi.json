@@ -27,7 +27,7 @@
         "parameters": [
           {"name":"q","in":"query","description":"按名称、标题、作者、标签、ISBN、摘要和 Markdown 正文匹配子串","schema":{"type":"string"}},
           {"name":"parentId","in":"query","description":"仅列直接子项。传 root 表示顶层，不传表示全库","schema":{"type":"string"}},
-          {"name":"kind","in":"query","schema":{"type":"string","enum":["md","pdf","folder"]}},
+          {"name":"kind","in":"query","schema":{"type":"string","enum":["md","pdf","epub","folder"]}},
           {"name":"state","in":"query","schema":{"type":"string","enum":["active","trashed"],"default":"active"}},
           {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":30}},
           {"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"default":0}}
@@ -105,7 +105,7 @@
     "/imports": {
       "post":{
         "operationId":"importLibraryFile",
-        "summary":"上传单个 PDF 或 Markdown 文件",
+        "summary":"上传单个 EPUB、PDF 或 Markdown 文件",
         "parameters":[{"$ref":"#/components/parameters/Key"}],
         "requestBody":{"required":true,"content":{"multipart/form-data":{"schema":{
           "type":"object","required":["file"],"properties":{"file":{"type":"string","format":"binary"},"folderId":{"$ref":"#/components/schemas/ID"}}
@@ -116,7 +116,7 @@
     "/blobs/{id}": {
       "get":{
         "operationId":"downloadLibraryFile",
-        "summary":"用 pdfBlobId 或附件 blobId 下载原件",
+        "summary":"用 epubBlobId、pdfBlobId 或附件 blobId 下载原件",
         "parameters":[{"$ref":"#/components/parameters/ID"},{"name":"Range","in":"header","schema":{"type":"string","example":"bytes=0-65535"}}],
         "responses":{"200":{"$ref":"#/components/responses/File"},"206":{"$ref":"#/components/responses/File"},"default":{"$ref":"#/components/responses/Error"}}
       }
@@ -145,12 +145,12 @@
       },
       "Item":{"type":"object","properties":{
         "id":{"$ref":"#/components/schemas/ID"},"name":{"type":"string"},"title":{"type":"string"},
-        "kind":{"type":"string","enum":["md","pdf","folder"]},"parentId":{"type":"string","nullable":true},
+        "kind":{"type":"string","enum":["md","pdf","epub","folder"]},"parentId":{"type":"string","nullable":true},
         "revision":{"type":"string"},"state":{"type":"string","enum":["active","trashed"]}
       }},
       "Snapshot":{"allOf":[{"$ref":"#/components/schemas/Item"},{"type":"object","properties":{
         "metadata":{"$ref":"#/components/schemas/Metadata"},"markdownSource":{"type":"string"},
-        "pdfBlobId":{"$ref":"#/components/schemas/ID"},"assets":{"type":"array","items":{"type":"object"}},
+        "epubBlobId":{"$ref":"#/components/schemas/ID"},"pdfBlobId":{"$ref":"#/components/schemas/ID"},"assets":{"type":"array","items":{"type":"object"}},
         "annotations":{"type":"array","items":{"type":"object"}}
       }}]}
     },

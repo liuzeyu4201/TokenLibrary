@@ -41,6 +41,7 @@ public struct CatalogReadingPosition: Codable, Equatable, Sendable, Identifiable
     public var deviceID: String
     public var pageIndex: Int
     public var totalPages: Int?
+    public var epub: EPUBLocation?
     public var fileHash: String?
     public var updatedAt: Date
     public var id: String { deviceID }
@@ -52,6 +53,7 @@ public struct CatalogReadingPosition: Codable, Equatable, Sendable, Identifiable
         self.updatedAt = updatedAt
     }
     public var summary: String {
+        if epub != nil { return "第 \(pageIndex + 1) / \(totalPages ?? (pageIndex + 1)) 节" }
         if let totalPages, totalPages > 0 { return "第 \(pageIndex + 1) / \(totalPages) 页" }
         return "第 \(pageIndex + 1) 页"
     }
@@ -182,7 +184,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
         let data = try JSONEncoder().encode(self)
         var known = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         // Fields introduced by a newer client also survive inside stable-ID records.
-        for (key, identity, optionals) in [("readingPositions", "deviceID", ["totalPages", "fileHash"]),
+        for (key, identity, optionals) in [("readingPositions", "deviceID", ["totalPages", "fileHash", "epub"]),
                                           ("excerpts", "id", ["pageIndex", "fileHash", "annotationID"])] {
             let originals = fields[key] as? [[String: Any]] ?? []
             if let records = known[key] as? [[String: Any]] {
@@ -365,9 +367,9 @@ public struct CatalogQuery: Equatable, Sendable {
         switch availability {
         case .all: break
         case .onDevice:
-            guard doc.kind == .md || (doc.kind == .pdf && doc.pdfPath.map { FileManager.default.isReadableFile(atPath: $0) } == true) else { return false }
+            guard doc.kind == .md || (doc.kind.isBookFile && doc.originalPath.map { FileManager.default.isReadableFile(atPath: $0) } == true) else { return false }
         case .waitingDownload:
-            guard doc.kind == .pdf, doc.pdfPath.map({ FileManager.default.isReadableFile(atPath: $0) }) != true else { return false }
+            guard doc.kind.isBookFile, doc.originalPath.map({ FileManager.default.isReadableFile(atPath: $0) }) != true else { return false }
         }
         if let topicID, !m.topicIDs.contains(topicID) { return false }
         if let tag, !m.tags.contains(tag) { return false }
@@ -601,6 +603,29 @@ public extension DocumentStore {
     @discardableResult
     func markCatalogOrganized(id: String) throws -> LibraryDocument {
         try updateCatalog(id: id) { $0.inbox = false }
+    }
+
+    @discardableResult
+    func recordEPUBPosition(id: String, deviceID: String, blobID: String, fileHash: String,
+                            section: Int, sectionCount: Int, location: EPUBLocation) throws -> LibraryDocument {
+        guard !deviceID.isEmpty, !fileHash.isEmpty, section >= 0, section < sectionCount,
+              !location.path.isEmpty, location.block >= 0, location.block < location.blockCount else {
+            throw CatalogError.invalidPage
+        }
+        return try db.write { db in
+            let doc = try activeCatalogDocument(id, db: db)
+            guard doc.kind == .epub, doc.originalBlobID == blobID,
+                  doc.catalog.originalFileHash.map({ $0 == fileHash }) ?? true else { throw CatalogError.invalidCategory }
+            return try updateCatalog(id: id, db: db) { m in
+                if let old = m.readingPositions.first(where: { $0.deviceID == deviceID }),
+                   old.fileHash == fileHash, old.pageIndex == section, old.epub == location { return }
+                var p = CatalogReadingPosition(deviceID: deviceID, pageIndex: section, totalPages: sectionCount, fileHash: fileHash)
+                p.epub = location
+                m.readingPositions.removeAll { $0.deviceID == deviceID }
+                m.readingPositions.append(p)
+                if m.readingStatus == .toRead { m.readingStatus = .reading; m.wantToRead = nil }
+            }
+        }
     }
 
     @discardableResult

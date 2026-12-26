@@ -4,7 +4,7 @@
 
 # TokenLibrary
 
-面向 iPhone 和 Mac 的家庭图书馆，可在家中 Mac 上部署，同一 Wi-Fi 内同步书籍、论文、Markdown 笔记与 PDF 批注。
+面向 iPhone 和 Mac 的家庭图书馆，可在家中 Mac 上部署，同一 Wi-Fi 内同步 [EPUB 书籍](docs/plans/epub.md)、PDF 图书、论文、Markdown 笔记与 PDF 批注。
 
 ## 目录
 

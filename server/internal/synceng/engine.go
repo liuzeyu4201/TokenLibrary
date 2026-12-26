@@ -201,7 +201,7 @@ func (e *Engine) Apply(ctx context.Context, env Envelope, principal string, inpu
 
 func (e *Engine) dispatch(ctx context.Context, tx pgx.Tx, env Envelope, opID, objID, epoch uuid.UUID, seq int64, inputHash []byte, principal string) (OpResult, error) {
 	switch env.Action {
-	case "createFolder", "createMarkdown", "createPDF":
+	case "createFolder", "createMarkdown", "createPDF", "createEPUB":
 		return e.create(ctx, tx, env, opID, objID, epoch, seq)
 	case "updateDocument", "rename", "move":
 		return e.update(ctx, tx, env, opID, objID, epoch, seq)
@@ -227,7 +227,7 @@ func (e *Engine) create(ctx context.Context, tx pgx.Tx, env Envelope, opID, objI
 	if exists == 1 {
 		return OpResult{HTTP: 409, ErrorCode: "EXISTS"}, ErrValidation
 	}
-	kind := map[string]string{"createFolder": "folder", "createMarkdown": "md", "createPDF": "pdf"}[env.Action]
+	kind := map[string]string{"createFolder": "folder", "createMarkdown": "md", "createPDF": "pdf", "createEPUB": "epub"}[env.Action]
 	name, _ := env.DesiredSnapshot["name"].(string)
 	if err := names.Validate(name, kind == "folder"); err != nil {
 		return OpResult{HTTP: 422, ErrorCode: "VALIDATION", ErrorMessage: err.Error()}, ErrValidation
@@ -304,7 +304,7 @@ func (e *Engine) update(ctx context.Context, tx pgx.Tx, env Envelope, opID, objI
 	}
 	desired := snapshotFromDesired(obj.Kind, obj.Name, logicalParent, env.DesiredSnapshot, obj.State)
 	// Older clients omit newer fields. Absence means unchanged, not deletion.
-	for _, key := range []string{"metadata", "assets", "markdownSource", "pdfBlobId", "annotations"} {
+	for _, key := range []string{"metadata", "assets", "markdownSource", "pdfBlobId", "epubBlobId", "annotations"} {
 		if _, supplied := env.DesiredSnapshot[key]; !supplied {
 			if value, exists := baseSnap[key]; exists {
 				desired[key] = value
@@ -655,7 +655,7 @@ func (e *Engine) resolve(ctx context.Context, tx pgx.Tx, env Envelope, opID, obj
 		conflicts = append(conflicts, id)
 	}
 	desired := snapshotFromDesired(obj.Kind, obj.Name, obj.Parent, env.DesiredSnapshot, obj.State)
-	for _, key := range []string{"metadata", "assets", "markdownSource", "pdfBlobId", "annotations"} {
+	for _, key := range []string{"metadata", "assets", "markdownSource", "pdfBlobId", "epubBlobId", "annotations"} {
 		if _, ok := env.DesiredSnapshot[key]; !ok {
 			if value, exists := obj.Snapshot[key]; exists {
 				desired[key] = value
@@ -753,12 +753,12 @@ func (e *Engine) loadObject(ctx context.Context, tx pgx.Tx, id uuid.UUID) (objec
 	if o.Snapshot == nil {
 		var md *string
 		var pdf *uuid.UUID
-		if o.Kind == "md" || o.Kind == "pdf" {
+		if o.Kind == "md" || o.Kind == "pdf" || o.Kind == "epub" {
 			_ = tx.QueryRow(ctx, `SELECT markdown_source, pdf_blob_id FROM documents WHERE object_id=$1`, id).Scan(&md, &pdf)
 		}
 		o.Snapshot = snapshotFromDesired(o.Kind, o.Name, o.Parent, map[string]any{
-			"markdownSource": nilIfEmpty(md),
-			"pdfBlobId":      uuidStr(pdf),
+			"markdownSource":    nilIfEmpty(md),
+			originalKey(o.Kind): uuidStr(pdf),
 		}, o.State)
 		if o.Kind == "pdf" {
 			o.Snapshot["annotations"] = e.loadAnns(ctx, tx, id)
@@ -863,13 +863,13 @@ func (e *Engine) insertObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind
 	if err := e.setBlobRefs(ctx, tx, fmt.Sprintf("revision:%d", rev), id, snap); err != nil {
 		return err
 	}
-	if kind == "md" || kind == "pdf" {
+	if kind == "md" || kind == "pdf" || kind == "epub" {
 		var md *string
 		var pdf *uuid.UUID
 		if s, ok := snap["markdownSource"].(string); ok {
 			md = &s
 		}
-		if s, ok := snap["pdfBlobId"].(string); ok && s != "" {
+		if s, ok := snap[originalKey(kind)].(string); ok && s != "" {
 			u, err := uuid.Parse(s)
 			if err == nil {
 				pdf = &u
@@ -910,7 +910,8 @@ func (e *Engine) updateObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, name
 			return fmt.Errorf("update markdown: %w", err)
 		}
 	}
-	if s, ok := snap["pdfBlobId"].(string); ok {
+	kind, _ := snap["kind"].(string)
+	if s, ok := snap[originalKey(kind)].(string); ok {
 		var pdf *uuid.UUID
 		if s != "" {
 			u, err := uuid.Parse(s)
@@ -919,7 +920,7 @@ func (e *Engine) updateObject(ctx context.Context, tx pgx.Tx, id uuid.UUID, name
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE documents SET pdf_blob_id=$2 WHERE object_id=$1`, id, pdf); err != nil {
-			return fmt.Errorf("update pdf blob: %w", err)
+			return fmt.Errorf("update original blob: %w", err)
 		}
 	}
 	if snap["kind"] == "pdf" {
@@ -1168,6 +1169,9 @@ func snapshotFromDesired(kind, name string, parent uuid.UUID, d map[string]any, 
 		if out["assets"] == nil {
 			out["assets"] = []any{}
 		}
+	}
+	if kind == "epub" {
+		out["epubBlobId"] = d["epubBlobId"]
 	}
 	if kind == "pdf" {
 		out["pdfBlobId"] = d["pdfBlobId"]

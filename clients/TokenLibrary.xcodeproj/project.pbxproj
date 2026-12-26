@@ -14,6 +14,7 @@
 		BC0000000000000000000054 /* FolderBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054; };
 		BC0000000000000000000055 /* PDFReaderViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000055; };
 		BC0000000000000000000057 /* PDFAnnotationPicking.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000057; };
+		BC0000000000000000000058 /* EPUBReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000058; };
 		BD0000000000000000000050 /* CatalogActionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000050; };
 		BD0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
 		BD0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
@@ -21,6 +22,7 @@
 		BD0000000000000000000054 /* FolderBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054; };
 		BD0000000000000000000055 /* PDFReaderViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000055; };
 		BD0000000000000000000057 /* PDFAnnotationPicking.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000057; };
+		BD0000000000000000000058 /* EPUBReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000058; };
 		BD0000000000000000000056 /* LibraryShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000056; };
 		BB0000000000000000000001 /* TokenLibraryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000001 /* TokenLibraryApp.swift */; };
 		BB0000000000000000000002 /* TokenLibraryRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000003 /* TokenLibraryRoot.swift */; };
@@ -54,6 +56,7 @@
 		AA0000000000000000000054 /* FolderBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderBrowser.swift; sourceTree = "<group>"; };
 		AA0000000000000000000055 /* PDFReaderViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFReaderViewport.swift; sourceTree = "<group>"; };
 		AA0000000000000000000057 /* PDFAnnotationPicking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFAnnotationPicking.swift; sourceTree = "<group>"; };
+		AA0000000000000000000058 /* EPUBReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBReader.swift; sourceTree = "<group>"; };
 		AA0000000000000000000056 /* LibraryShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryShortcuts.swift; sourceTree = "<group>"; };
 		AA0000000000000000000001 /* TokenLibraryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenLibraryApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000002 /* TokenLibraryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenLibraryApp.swift; sourceTree = "<group>"; };
@@ -138,6 +141,7 @@
 				AA0000000000000000000054 /* FolderBrowser.swift */,
 				AA0000000000000000000055 /* PDFReaderViewport.swift */,
 				AA0000000000000000000057 /* PDFAnnotationPicking.swift */,
+				AA0000000000000000000058 /* EPUBReader.swift */,
 				AA0000000000000000000056 /* LibraryShortcuts.swift */,
 				AA0000000000000000000007 /* EditorWebView.swift */,
 			);
@@ -267,6 +271,7 @@
 				BC0000000000000000000054 /* FolderBrowser.swift in Sources */,
 				BC0000000000000000000055 /* PDFReaderViewport.swift in Sources */,
 				BC0000000000000000000057 /* PDFAnnotationPicking.swift in Sources */,
+				BC0000000000000000000058 /* EPUBReader.swift in Sources */,
 				BC0000000000000000000007 /* EditorWebView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -289,6 +294,7 @@
 				BD0000000000000000000054 /* FolderBrowser.swift in Sources */,
 				BD0000000000000000000055 /* PDFReaderViewport.swift in Sources */,
 				BD0000000000000000000057 /* PDFAnnotationPicking.swift in Sources */,
+				BD0000000000000000000058 /* EPUBReader.swift in Sources */,
 				BD0000000000000000000056 /* LibraryShortcuts.swift in Sources */,
 				BD0000000000000000000007 /* EditorWebView.swift in Sources */,
 			);

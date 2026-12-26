@@ -11,7 +11,7 @@ extension DocumentStore {
             let currentRoot = root.standardizedFileURL.path
             let rootKey = "local.library_root_path"
             let previousRoot = try String.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key=?", arguments: [rootKey])
-            let documents = try Row.fetchAll(db, sql: "SELECT * FROM working_documents WHERE kind='pdf'").map(mapDoc)
+            let documents = try Row.fetchAll(db, sql: "SELECT * FROM working_documents WHERE kind IN ('pdf','epub')").map(mapDoc)
             let draftRows = try Row.fetchAll(db, sql: "SELECT id,draft_json FROM editor_drafts")
             let drafts: [(id: String, value: [String: Any])] = draftRows.compactMap { row in
                 let text: String = row["draft_json"]

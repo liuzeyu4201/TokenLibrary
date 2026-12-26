@@ -111,7 +111,7 @@ func (s *Server) homeParent(raw string) (uuid.UUID, error) {
 // Position treats user text (including % and _) as a literal substring.
 func (s *Server) homeList(c *gin.Context) {
 	state, kind, q := c.DefaultQuery("state", "active"), c.Query("kind"), strings.TrimSpace(c.Query("q"))
-	if (state != "active" && state != "trashed") || (kind != "" && kind != "md" && kind != "pdf" && kind != "folder") {
+	if (state != "active" && state != "trashed") || (kind != "" && kind != "md" && kind != "pdf" && kind != "epub" && kind != "folder") {
 		invalidHome(c, "state or kind")
 		return
 	}

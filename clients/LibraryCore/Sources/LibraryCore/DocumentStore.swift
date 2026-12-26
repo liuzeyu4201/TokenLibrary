@@ -1,7 +1,13 @@
 import Foundation
 import GRDB
 
-public enum DocKind: String, Codable, Sendable { case folder, md, pdf }
+public enum DocKind: String, Codable, Sendable {
+    case folder, md, pdf, epub
+    public var isBookFile: Bool { self == .pdf || self == .epub }
+    public var formatLabel: String { self == .epub ? "EPUB" : rawValue.uppercased() }
+    var originalMIME: String { self == .epub ? EPUBBook.mime : "application/pdf" }
+    var blobKey: String { self == .epub ? "epubBlobId" : "pdfBlobId" }
+}
 public enum SyncStatus: String, Codable, Sendable {
     case savedLocal = "已保存到本机"
     case pending = "等待同步"
@@ -17,6 +23,9 @@ public struct LibraryDocument: Codable, Sendable, Equatable, Hashable {
     public var parentId: String
     public var name: String
     public var markdown: String
+    /// Legacy on-disk column names for the immutable original (PDF or EPUB).
+    public var originalPath: String? { kind.isBookFile ? pdfPath : nil }
+    public var originalBlobID: String? { kind.isBookFile ? pdfBlobId : nil }
     public var pdfPath: String?
     public var revision: Int64
     public var localGeneration: Int64
@@ -374,6 +383,7 @@ public final class DocumentStore: @unchecked Sendable {
         case .folder: return "createFolder"
         case .md: return "createMarkdown"
         case .pdf: return "createPDF"
+        case .epub: return "createEPUB"
         }
     }
 

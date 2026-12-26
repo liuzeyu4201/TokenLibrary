@@ -11,10 +11,14 @@ struct ShelfItem: Identifiable, Sendable {
     var id: String { document.id }
     var byline: String {
         if !metadata.authors.isEmpty { return metadata.authors.joined(separator: "、") }
-        return document.kind == .pdf ? "PDF" : "笔记"
+        return document.kind.isBookFile ? document.kind.formatLabel : "笔记"
     }
     var fraction: Double? {
         guard let position, let count = position.totalPages, count > position.pageIndex else { return nil }
+        if let anchor = position.epub, anchor.blockCount > 0 {
+            if metadata.readingStatus == .finished { return 1 }
+            return (Double(position.pageIndex) + min(1, max(0, Double(anchor.block) / Double(anchor.blockCount)))) / Double(count)
+        }
         return Double(position.pageIndex + 1) / Double(count)
     }
 
@@ -25,10 +29,14 @@ struct ShelfItem: Identifiable, Sendable {
         let name = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
         title = name.isEmpty ? FileNames.editingBase(document.name, kind: document.kind) : name
         position = m.readingPositions.filter { p in
-            p.pageIndex >= 0 && p.pageIndex < (p.totalPages ?? Int.max) && p.fileHash != nil &&
+            if document.kind == .epub {
+                guard let location = p.epub, !location.path.isEmpty, location.block >= 0,
+                      location.block < location.blockCount, p.totalPages != nil else { return false }
+            }
+            return p.pageIndex >= 0 && p.pageIndex < (p.totalPages ?? Int.max) && p.fileHash != nil &&
                 (m.originalFileHash == nil || p.fileHash == m.originalFileHash)
         }.max { $0.updatedAt < $1.updatedAt }
-        available = document.pdfPath.map { FileManager.default.isReadableFile(atPath: $0) } ?? false
+        available = document.originalPath.map { FileManager.default.isReadableFile(atPath: $0) } ?? false
     }
 }
 
@@ -44,7 +52,7 @@ struct ShelfIndex: Sendable {
     var downloaded: [ShelfItem] = []
     var archived: [ShelfItem] = []
     var inbox: [ShelfItem] = []
-    var resume: ShelfItem? { reading.first { $0.document.kind == .pdf && $0.position != nil } }
+    var resume: ShelfItem? { reading.first { $0.document.kind.isBookFile && $0.position != nil } }
 
     func results(for filter: ShelfFilter) -> [ShelfItem] {
         switch filter {
@@ -77,7 +85,7 @@ struct ShelfIndex: Sendable {
             }
             if doc.kind == .md { notes.append(item) }
             if m.inbox { inbox.append(item) }
-            guard doc.kind == .pdf || m.category == .book || m.category == .paper else { continue }
+            guard doc.kind.isBookFile || m.category == .book || m.category == .paper else { continue }
             books.append(item)
             if item.available { downloaded.append(item) }
             if m.readingStatus == .reading { reading.append(item) }
@@ -97,11 +105,18 @@ private actor ShelfThumbnails {
     private let cache = NSCache<NSString, CGImage>()
     init() { cache.totalCostLimit = 24 * 1024 * 1024 }
 
-    func image(path: String) -> CGImage? {
+    func image(path: String, kind: DocKind) async -> CGImage? {
         guard !Task.isCancelled, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
               let modified = attributes[.modificationDate] as? Date else { return nil }
         let key = "\(path)#\(modified.timeIntervalSince1970)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
+        if kind == .epub {
+            guard let data = try? EPUBBook.read(URL(fileURLWithPath: path)),
+                  let book = try? EPUBBook(data: data), let cover = book.cover,
+                  let image = try? await book.image(cover, maxPixelSize: 480) else { return nil }
+            cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+            return image
+        }
         guard let file = CGPDFDocument(URL(fileURLWithPath: path) as CFURL), !file.isEncrypted || file.isUnlocked,
               let page = file.page(at: 1), !Task.isCancelled else { return nil }
         let width = 320, height = 480
@@ -165,10 +180,10 @@ struct Jacket: View {
             .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.black.opacity(0.075)) }
             .shadow(color: .black.opacity(0.14), radius: 4, y: 3)
             .accessibilityHidden(true)
-            .task(id: item.document.pdfPath) {
+            .task(id: item.document.originalPath) {
                 thumbnail = nil
-                guard item.available, let path = item.document.pdfPath else { return }
-                let image = await ShelfThumbnails.shared.image(path: path)
+                guard item.available, let path = item.document.originalPath else { return }
+                let image = await ShelfThumbnails.shared.image(path: path, kind: item.document.kind)
                 if !Task.isCancelled { withAnimation(reduced ? nil : LibraryMotion.fade) { thumbnail = image } }
             }
     }
@@ -417,7 +432,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             model.selectLibraryRow(item.id)
         } else {
             model.selectedId = item.id
-            if resume, let position = item.position, let hash = position.fileHash {
+            if resume, item.document.kind == .pdf, let position = item.position, let hash = position.fileHash {
                 model.requestPDFPage(position.pageIndex, document: item.document, verifiedHash: hash)
             }
         }
@@ -730,7 +745,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                         }.contentShape(Rectangle())
                     }.help("打开《\(item.title)》")
                     HStack(spacing: 3) {
-                        if item.document.kind == .pdf && !item.available {
+                        if item.document.kind.isBookFile && !item.available {
                             Image(systemName: downloads.contains(item.id) ? "arrow.down" : "icloud")
                                 .accessibilityLabel("尚未下载")
                         }
@@ -748,12 +763,12 @@ struct FamilyShelf<Add: View, Actions: View>: View {
         HStack(spacing: 14) {
             Button { open(item) } label: {
                 HStack(spacing: 14) {
-                    if item.document.kind == .pdf { Jacket(item: item).frame(width: 44) }
+                    if item.document.kind.isBookFile { Jacket(item: item).frame(width: 44) }
                     else { Image(systemName: item.document.isCatalogTopic ? "square.stack" : "doc.text")
                         .font(.title2).frame(width: 36).foregroundStyle(LibraryPalette.pine) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.title).font(.headline).lineLimit(2)
-                        Text(item.document.kind == .pdf ? [item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · ") :
+                        Text(item.document.kind.isBookFile ? [item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · ") :
                                 (item.document.isCatalogTopic ? "已归档专题" : index.tree.breadcrumb(item.document.parentId, rootName: model.rootTitle)))
                             .font(.callout).lineLimit(1).foregroundStyle(LibraryPalette.muted)
                     }
@@ -783,7 +798,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 Button(model.folderPins.contains(item.id) ? "从常用文件夹移除" : "设为常用文件夹") {
                     model.toggleFolderPin(item.id)
                 }
-            } else if doc.kind == .pdf {
+            } else if doc.kind.isBookFile {
                 Button("图书详情") { details = item }
             } else if item.metadata.archived || filter == .inbox || item.metadata.category == .book || item.metadata.category == .paper {
                 Button("笔记详情") { details = item }
@@ -791,7 +806,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             if (hasQuery || route != .folders) && index.tree.root(of: doc.parentId) != nil {
                 Button("在文件夹中显示") { locate(item) }
             }
-            if doc.kind == .pdf && !item.available && model.client != nil && !model.isLocalWorkspace {
+            if doc.kind.isBookFile && !item.available && model.client != nil && !model.isLocalWorkspace {
                 Button(downloads.contains(item.id) ? "正在下载…" : "下载到本机") { download(item) }
                     .disabled(downloads.contains(item.id))
             }

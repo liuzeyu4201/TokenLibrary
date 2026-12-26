@@ -349,7 +349,7 @@ struct FolderBrowser<Actions: View>: View {
     private func fileLabel(_ item: ShelfItem) -> some View {
         let hit = listing.excerpts[item.id]
         let folder = item.document.kind == .folder
-        let kind = folder ? "文件夹" : item.document.kind == .pdf ? "PDF" : "笔记"
+        let kind = folder ? "文件夹" : item.document.kind.isBookFile ? item.document.kind.formatLabel : "笔记"
         let details = [item.metadata.authors.isEmpty ? nil : item.byline, item.metadata.year.map(String.init),
                        item.metadata.publication.isEmpty ? nil : item.metadata.publication,
                        item.metadata.archived ? "已归档" : nil,

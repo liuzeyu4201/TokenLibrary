@@ -294,7 +294,7 @@ extension DocumentStore {
     func writeWorking(_ snapshot: DocumentSnapshot, prior: LibraryDocument?, status: SyncStatus, db: Database) throws -> LibraryDocument {
         guard let id = snapshot["id"]?.string, let kindName = snapshot["kind"]?.string, let kind = DocKind(rawValue: kindName),
               let name = snapshot["name"]?.string, let revision = snapshot["revision"]?.int64 else { throw SyncFailure.invalidResponse }
-        let blob = snapshot["pdfBlobId"]?.string
+        let blob = snapshot[kind.blobKey]?.string
         let localPDF = try blob.flatMap { try String.fetchOne(db, sql: "SELECT local_path FROM blob_transfers WHERE blob_id=?", arguments: [$0]) }
         let annotations = (snapshot["annotations"]?.array ?? []).map { value -> JSONValue in
             guard var object = value.object else { return value }

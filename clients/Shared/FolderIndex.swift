@@ -98,12 +98,13 @@ struct FolderIndex: Sendable {
 }
 
 enum DirectoryFilter: String, CaseIterable, Sendable {
-    case all = "全部", folder = "文件夹", pdf = "PDF", note = "笔记"
+    case all = "全部", folder = "文件夹", pdf = "PDF", epub = "EPUB", note = "笔记"
     func includes(_ kind: DocKind) -> Bool {
         switch self {
         case .all: true
         case .folder: kind == .folder
         case .pdf: kind == .pdf
+        case .epub: kind == .epub
         case .note: kind == .md
         }
     }
@@ -165,7 +166,13 @@ struct DirectoryListing: Sendable {
             }
             for item in matches {
                 counts[.all, default: 0] += 1
-                counts[item.document.kind == .folder ? .folder : item.document.kind == .pdf ? .pdf : .note, default: 0] += 1
+                let kind: DirectoryFilter = switch item.document.kind {
+                case .folder: .folder
+                case .pdf: .pdf
+                case .epub: .epub
+                case .md: .note
+                }
+                counts[kind, default: 0] += 1
             }
             matches.removeAll { !filter.includes($0.document.kind) }
             return

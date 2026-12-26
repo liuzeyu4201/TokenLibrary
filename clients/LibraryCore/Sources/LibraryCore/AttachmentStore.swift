@@ -100,7 +100,7 @@ extension DocumentStore {
             // A replacement may have arrived while the old blob was in flight.
             // Only publish the path. The reader builds its full-text index off the opening path.
             try db.execute(sql: """
-                UPDATE working_documents SET pdf_path=? WHERE id=? AND kind='pdf'
+                UPDATE working_documents SET pdf_path=? WHERE id=? AND kind IN ('pdf','epub')
                 AND (? IS NULL OR pdf_blob_id=?)
                 """, arguments: [url.path, id, expectedBlobID, expectedBlobID])
             guard db.changesCount > 0 else { throw StoreError.notFound }
@@ -132,6 +132,7 @@ extension DocumentStore {
     static func mime(for path: String) -> String {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
         case "pdf": return "application/pdf"
+        case "epub": return EPUBBook.mime
         case "jpg", "jpeg": return "image/jpeg"
         case "png": return "image/png"
         case "gif": return "image/gif"

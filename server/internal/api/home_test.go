@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -204,6 +205,51 @@ func TestHomeAI(t *testing.T) {
 	}
 	if raw := read(t, part); part.StatusCode != 206 || raw != "%PDF-" {
 		t.Fatalf("blob status=%d %s", part.StatusCode, raw)
+	}
+	var epub bytes.Buffer
+	z := zip.NewWriter(&epub)
+	for path, body := range map[string]string{
+		"mimetype":               "application/epub+zip",
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>`,
+		"book.opf":               `<package><metadata><title>河岸</title><creator>小林</creator></metadata><manifest><item id="ch" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch"/></spine></package>`,
+		"a.xhtml":                `<html><body><p>正文</p></body></html>`,
+	} {
+		entry, err := z.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(entry, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sendBook := func(raw []byte, status int) map[string]any {
+		var payload bytes.Buffer
+		form := multipart.NewWriter(&payload)
+		part, err := form.CreateFormFile("file", "river.epub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		part.Write(raw)
+		form.Close()
+		return f.decode(request("POST", "/imports", payload.String(), "Content-Type", form.FormDataContentType(), "Idempotency-Key", uuid.NewString()), status)
+	}
+	sendBook([]byte("not epub"), 422)
+	created := sendBook(epub.Bytes(), 201)
+	snapshot := snapshotOf(t, created)
+	epubID, ok := snapshot["epubBlobId"].(string)
+	if !ok || snapshot["kind"] != "epub" || snapshot["metadata"].(map[string]any)["title"] != "河岸" {
+		t.Fatal(snapshot)
+	}
+	updatedBook := snapshotOf(t, f.decode(request("PATCH", "/items/"+created["objectId"].(string), `{"metadata":{"readingPositions":[{"deviceID":"mac","pageIndex":0,"epub":{"path":"a.xhtml","block":7,"blockCount":10}}]}}`), 200))
+	if updatedBook["epubBlobId"] != epubID || updatedBook["pdfBlobId"] != nil {
+		t.Fatal(updatedBook)
+	}
+	f.decode(request("GET", "/items?kind=epub", ""), 200)
+	if original := read(t, request("GET", "/blobs/"+epubID, "")); original != epub.String() {
+		t.Fatal("EPUB bytes changed")
 	}
 	if err := f.s.SetMaintenance(context.Background(), true); err != nil {
 		t.Fatal(err)

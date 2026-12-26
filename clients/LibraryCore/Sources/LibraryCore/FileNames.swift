@@ -37,6 +37,8 @@ public enum FileNames {
         case .md:
             if name.lowercased().hasSuffix(".md") { return String(name.dropLast(3)) }
             return name
+        case .epub:
+            return name.lowercased().hasSuffix(".epub") ? String(name.dropLast(5)) : name
         case .pdf:
             if name.lowercased().hasSuffix(".pdf") { return String(name.dropLast(4)) }
             return name
@@ -51,6 +53,7 @@ public enum FileNames {
             switch kind {
             case .folder: return "未命名文件夹"
             case .pdf: return "未命名.pdf"
+            case .epub: return "未命名.epub"
             case .md: return "未命名.md"
             }
         }
@@ -59,6 +62,8 @@ public enum FileNames {
             return t
         case .md:
             return t.lowercased().hasSuffix(".md") ? t : t + ".md"
+        case .epub:
+            return t.lowercased().hasSuffix(".epub") ? t : t + ".epub"
         case .pdf:
             return t.lowercased().hasSuffix(".pdf") ? t : t + ".pdf"
         }

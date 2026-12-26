@@ -10,6 +10,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Wire names are format-specific. The existing documents.pdf_blob_id column
+// stores the immutable original so backups, restores and retention keep working.
+func originalKey(kind string) string {
+	if kind == "epub" {
+		return "epubBlobId"
+	}
+	return "pdfBlobId"
+}
+
 func (e *Engine) validateSnapshot(ctx context.Context, tx pgx.Tx, kind string, snap map[string]any) error {
 	metadata, ok := snap["metadata"].(map[string]any)
 	if !ok {
@@ -25,9 +34,9 @@ func (e *Engine) validateSnapshot(ctx context.Context, tx pgx.Tx, kind string, s
 			return fmt.Errorf("markdown exceeds 5 MB")
 		}
 	}
-	if kind == "pdf" {
-		if id, ok := snap["pdfBlobId"].(string); !ok || id == "" {
-			return fmt.Errorf("pdfBlobId required")
+	if kind == "pdf" || kind == "epub" {
+		if id, ok := snap[originalKey(kind)].(string); !ok || id == "" {
+			return fmt.Errorf("%s required", originalKey(kind))
 		}
 	}
 	// A repeated ID inside one document is invalid, whereas another document
@@ -104,6 +113,9 @@ func snapshotBlobRefs(snap map[string]any) (map[string]uuid.UUID, error) {
 		}
 		out[slot] = id
 		return nil
+	}
+	if err := add("epub", snap["epubBlobId"]); err != nil {
+		return nil, err
 	}
 	if err := add("pdf", snap["pdfBlobId"]); err != nil {
 		return nil, err

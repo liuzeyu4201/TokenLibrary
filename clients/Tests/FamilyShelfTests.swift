@@ -26,6 +26,30 @@ final class FamilyShelfTests: XCTestCase {
         XCTAssertNil(index.resume)
     }
 
+    func testEPUBHasItsOwnFilterAndResumesBySectionAndParagraph() throws {
+        var metadata = CatalogMetadata(category: .book)
+        metadata.authors = ["林澈"]
+        metadata.readingStatus = .reading
+        metadata.originalFileHash = "original"
+        var position = CatalogReadingPosition(deviceID: "phone", pageIndex: 1, totalPages: 3, fileHash: "original")
+        position.epub = EPUBLocation(path: "chapters/two.xhtml", block: 5, blockCount: 10)
+        metadata.readingPositions = [position]
+        var epub = try book("novel", metadata)
+        epub.kind = .epub
+        epub.name = "逆流的夏天.epub"
+        let index = try ShelfIndex([epub, book("reference")])
+        let resume = try XCTUnwrap(index.resume)
+        XCTAssertEqual(resume.fraction, 0.5)
+        XCTAssertEqual(resume.title, "逆流的夏天")
+        XCTAssertEqual(resume.position?.summary, "第 2 / 3 节")
+        XCTAssertTrue(index.notes.isEmpty)
+        let results = DirectoryListing(index: index, location: "root", sort: .name, filter: .epub,
+                                       query: "林澈", local: false, hits: [], unresolved: [])
+        XCTAssertEqual(results.matches.map(\.id), ["novel"])
+        XCTAssertEqual(results.counts[.epub], 1)
+        XCTAssertNil(results.counts[.note])
+    }
+
     func testOnlyPDFWithValidReadingPositionAppearsInResumeCard() throws {
         var metadata = CatalogMetadata(category: .book)
         metadata.readingStatus = .reading

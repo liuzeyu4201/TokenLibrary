@@ -9,6 +9,7 @@ let package = Package(
         .executable(name: "tltool", targets: ["tltool"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21"),
         .package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0"),
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
     ],
@@ -16,6 +17,7 @@ let package = Package(
         .target(
             name: "LibraryCore",
             dependencies: [
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "Markdown", package: "swift-markdown"),
             ],
@@ -29,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "LibraryCoreTests",
-            dependencies: ["LibraryCore"],
+            dependencies: ["LibraryCore", .product(name: "ZIPFoundation", package: "ZIPFoundation")],
             path: "Tests/LibraryCoreTests"
         ),
     ]

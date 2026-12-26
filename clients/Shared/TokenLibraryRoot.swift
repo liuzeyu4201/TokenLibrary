@@ -791,8 +791,8 @@ final class AppModel: ObservableObject {
     }
 
     func documentNeedsLocalFile(_ document: LibraryDocument) -> Bool {
-        if document.kind == .pdf {
-            guard document.pdfBlobId != nil else { return false }
+        if document.kind.isBookFile {
+            guard document.originalBlobID != nil else { return false }
             return !(document.pdfPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
         }
         guard document.kind == .md, let assets = try? JSONValue.parse(document.assetsJSON).array else { return false }
@@ -827,9 +827,9 @@ final class AppModel: ObservableObject {
             guard !Task.isCancelled, run == openRun, activeStore === store, selectedId == id,
                   let current = try activeStore.loadDocument(id: id) else { return }
             if documentNeedsLocalFile(current) { openDownloadError = "文件暂时不可用，请重试。" }
-            if current.kind == .pdf, let index = documents.firstIndex(where: { $0.id == id }),
+            if current.kind.isBookFile, let index = documents.firstIndex(where: { $0.id == id }),
                documents[index] != current {
-                if let navigation = pdfNavigationRequest,
+                if current.kind == .pdf, let navigation = pdfNavigationRequest,
                    navigation.sourceIdentity == PDFReadingSource.identity(for: doc), doc.pdfBlobId == current.pdfBlobId {
                     requestPDFPage(navigation.pageIndex, document: current, verifiedHash: navigation.fileHash)
                 }
@@ -968,6 +968,15 @@ final class AppModel: ObservableObject {
     }
 
     func importFile(url: URL, into destination: String? = nil, openAfterImport: Bool = true) {
+        if url.pathExtension.lowercased() == "epub" {
+            let parent = destination ?? currentFolder
+            let scoped = url.startAccessingSecurityScopedResource()
+            Task {
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                await importEPUB(url: url, into: parent, openAfterImport: openAfterImport)
+            }
+            return
+        }
         importedID = nil
         dismissLocalOperationError(for:"导入")
         do {
@@ -979,11 +988,45 @@ final class AppModel: ObservableObject {
         catch { reportLocal("导入", error: error) }
     }
 
+    func importEPUB(url: URL, into parent: String, openAfterImport: Bool) async {
+        guard canCreate(in: parent) else { return }
+        let target = store
+        let unfiled = savedRoots.contains(parent)
+        let name = uniqueName(url.lastPathComponent, parent: parent, kind: .epub)
+        importedID = nil
+        dismissLocalOperationError(for: "导入")
+        do {
+            guard validName(name) else { throw CocoaError(.fileReadInvalidFileName) }
+            let id = try await Task.detached(priority: .userInitiated) {
+                let data = try EPUBBook.read(url)
+                let book = try EPUBBook(data: data)
+                _ = try await book.chapter(0)
+                var catalog = CatalogMetadata(category: .book)
+                catalog.title = book.title
+                catalog.authors = book.authors
+                catalog.inbox = unfiled
+                catalog.originalFilename = url.lastPathComponent
+                catalog.importedAt = Date()
+                let asset = try target.importAttachment(data: data, fileName: name, mime: EPUBBook.mime)
+                catalog.originalFileHash = asset.sha256
+                let doc = LibraryDocument(id: UUID().uuidString.lowercased(), kind: .epub, parentId: parent,
+                    name: name, markdown: "", pdfPath: try target.resolveAttachment(path: asset.path).path,
+                    revision: 0, localGeneration: 0, state: "active", purgeAt: nil, status: .pending,
+                    annotationsJSON: "[]", metadataJSON: try catalog.json(), pdfBlobId: asset.blobId)
+                return try target.createDocument(doc, deduplicateName: true).id
+            }.value
+            guard target === store else { return }
+            reload()
+            requestSync()
+            if openAfterImport { selectedId = id } else { importedID = id }
+        } catch { if target === store { reportLocal("导入", error: error) } }
+    }
+
     private func importCheckedFile(url: URL, into parent: String) throws -> String? {
         guard canCreate(in: parent) else { return nil }
         let ext = url.pathExtension.lowercased()
         guard ["md", "markdown", "pdf"].contains(ext) else {
-            reportLocal("导入",message:"暂时支持导入 .md、.markdown 和 PDF 文件。")
+            reportLocal("导入",message:"支持导入 EPUB、PDF、.md 和 .markdown 文件。")
             return nil
         }
         let unfiled = savedRoots.contains(parent)
@@ -1068,6 +1111,10 @@ final class AppModel: ObservableObject {
                 data = output.data
                 exportType = output.isArchive ? .zip : (UTType(filenameExtension: "md") ?? .plainText)
                 exportName = output.filename
+            } else if current.kind == .epub {
+                guard let path = current.originalPath else { throw TransferError.missingFile }
+                data = try EPUBBook.read(store.resolveAttachment(path: path))
+                exportType = .epub
             } else if current.kind == .pdf {
                 guard let path = current.pdfPath else { throw StoreError.notFound }
                 let source = try Data(contentsOf: URL(fileURLWithPath: path))
@@ -1563,7 +1610,7 @@ private struct CredentialWaitingNotice: View {
 struct LibraryImportPickerState {
     enum Mode {
         case files, markdownFolder
-        var allowedContentTypes: [UTType] { self == .files ? [.pdf, .plainText] : [.folder] }
+        var allowedContentTypes: [UTType] { self == .files ? [.epub, .pdf, .plainText] : [.folder] }
     }
     struct Request: Identifiable {
         let id = UUID()
@@ -1654,7 +1701,7 @@ struct LibraryView: View {
             let document = openDocument
             FamilyShelf(model: model, active: document == nil, add: { parent in
                 Menu("导入文件") {
-                    Button("PDF 或 Markdown") { beginImport(.files, into: parent) }
+                    Button("EPUB、PDF 或 Markdown") { beginImport(.files, into: parent) }
                     Button("带附件的笔记") { beginImport(.markdownFolder, into: parent) }
                 }
                 Button("新建笔记") { model.newNote(in: parent) }
@@ -1814,6 +1861,9 @@ struct LibraryView: View {
                     }
                 }
                 .padding(24)
+            } else if document.kind == .epub {
+                EPUBReader(document: document, model: model, store: model.store)
+                    .id(document.originalBlobID)
             } else if document.kind == .pdf {
                 PDFReaderView(documentId: document.id, model: model, store: model.store)
             } else {
@@ -1890,6 +1940,7 @@ struct LibraryView: View {
         } }
         Button("移动到…") { model.moveTarget=doc }
         if doc.kind == .md { Button("导出 Markdown 与附件") { model.prepareExport(doc) } }
+        if doc.kind == .epub { Button("导出 EPUB 原件") { model.prepareExport(doc) } }
         if doc.kind == .pdf { Button("导出含批注 PDF") { model.prepareExport(doc) } }
         Button("移入回收站…", role: .destructive) { trashTarget = doc }
     }
@@ -2775,7 +2826,7 @@ struct TrashView: View {
     private func iconName(for doc: LibraryDocument) -> String {
         switch doc.kind {
         case .folder: return "folder"
-        case .pdf: return "book.closed"
+        case .pdf, .epub: return "book.closed"
         case .md: return "doc.text"
         }
     }
