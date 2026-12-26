@@ -3088,6 +3088,7 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    ShelfScenePicker().pickerStyle(.menu)
                 }
                 DisclosureGroup("版本") {
                     Text(AppRelease.display).font(.body.monospacedDigit()).foregroundStyle(LibraryPalette.ink)

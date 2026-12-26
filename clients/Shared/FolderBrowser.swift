@@ -401,7 +401,7 @@ private struct FolderTile<Actions: View>: View {
     @State private var targeted = false
 
     private var color: Color {
-        let palette = ["#28594E", "#99513D", "#395578", "#785061", "#826333", "#425F56"]
+        let palette = ["#274FAE", "#475792", "#24637F", "#5350A3", "#395C96", "#246568"]
         let slot = item.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }
         return shelfTint(item.metadata.shelfColor) ?? shelfTint(palette[slot]) ?? LibraryPalette.evergreen
     }
@@ -524,7 +524,7 @@ private struct FolderArtwork: View {
                 }
                 .frame(height: height * 0.59)
                 .shadow(color: .black.opacity(0.12), radius: 4, y: -2)
-                .scaleEffect(x: 1, y: expanded ? 0.95 : 1, anchor: .bottom)
+                .rotation3DEffect(.degrees(expanded ? -13 : 0), axis: (1, 0, 0), anchor: .bottom, perspective: 0.34)
             }
             .frame(width: width, height: height, alignment: .bottom)
             .shadow(color: color.opacity(0.15), radius: 5, y: 4)

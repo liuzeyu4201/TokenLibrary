@@ -253,7 +253,8 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     @State private var custom: CatalogViewFilters?
     @State private var sort = CatalogSort.title
     @State private var filtered: [ShelfItem]?
-    @State private var listMode = false
+    @AppStorage("library.bookList") private var listMode = false
+    @AppStorage(ShelfScene.preference) private var scene = ShelfScene.snow
     @State private var details: ShelfItem?
     @State private var searching = false
     @FocusState private var focused: Bool
@@ -494,10 +495,31 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             ScrollView {
                 VStack(spacing: 3) {
                     ForEach(visibleTabs, id: \.self) { row($0) }
+                    ReadingRail(index: index, current: route == .books && !hasQuery && custom == nil ? filter : nil) { value in
+                        navigate(.books)
+                        choose(value)
+                    }
+                    .padding(.top, 24)
                 }
                 .animation(reduced ? nil : LibraryMotion.turn, value: route)
             }
             .scrollIndicators(.never)
+            Menu {
+                ShelfScenePicker().pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: scene.symbol).frame(width: 20)
+                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                    Text(scene.label).lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
+                }
+                .padding(.horizontal, 13).frame(height: 42)
+                .foregroundStyle(LibraryPalette.pine)
+                .background(LibraryPalette.surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .accessibilityLabel("书架主题，" + scene.label).padding(.vertical, 12)
             Divider()
             Button(action: settings) {
                 HStack {
@@ -514,10 +536,13 @@ struct FamilyShelf<Add: View, Actions: View>: View {
 
     private func row(_ destination: ShelfTab) -> some View {
         let selected = route == destination && !hasQuery
-        return Button { navigate(destination) } label: {
+        return Button {
+            if destination == .books { choose(.all) }
+            navigate(destination)
+        } label: {
             HStack(spacing: 10) {
                 Image(systemName: destination.label.1).frame(width: 20)
-                    .foregroundStyle(selected ? LibraryPalette.pine : LibraryPalette.ink)
+                    .symbolVariant(selected ? .fill : .none)
                 Text(destination.label.0).lineLimit(1)
                 Spacer(minLength: 0)
                 if destination == .discover && acquisition.activeDownloadCount > 0 {
@@ -530,10 +555,11 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             }
             .font(.system(size: 15, weight: selected ? .semibold : .regular))
             .padding(.horizontal, 13).frame(height: 43)
-            .foregroundStyle(selected ? LibraryPalette.pine : LibraryPalette.ink)
+            .foregroundStyle(selected ? .white : LibraryPalette.ink)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 9).fill(LibraryPalette.selected)
+                    RoundedRectangle(cornerRadius: 11).fill(LibraryPalette.evergreen.gradient)
+                        .shadow(color: LibraryPalette.evergreen.opacity(0.21), radius: 7, y: 4)
                         .matchedGeometryEffect(id: "rail", in: selection)
                 }
             }
@@ -554,7 +580,10 @@ struct FamilyShelf<Add: View, Actions: View>: View {
 
     private func tab(_ destination: ShelfTab) -> some View {
         let selected = destination == route
-        return Button { navigate(destination) } label: {
+        return Button {
+            if destination == .books { choose(.all) }
+            navigate(destination)
+        } label: {
             VStack(spacing: 5) {
                 Image(systemName: destination.label.1).font(.system(size: 19, weight: selected ? .semibold : .regular))
                     .overlay(alignment: .topTrailing) {
@@ -629,7 +658,8 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             }
             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
             .frame(width: small ? 44 : 92, height: small ? 44 : 40)
-            .background(LibraryPalette.evergreen, in: RoundedRectangle(cornerRadius: small ? 22 : 10))
+            .background(LibraryPalette.evergreen.gradient, in: RoundedRectangle(cornerRadius: small ? 22 : 12))
+            .shadow(color: LibraryPalette.evergreen.opacity(0.18), radius: 6, y: 3)
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("添加")
     }
 
@@ -671,7 +701,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 }
             }
         }
-        .padding(.vertical, small ? 18 : 32)
+        .padding(.vertical, small ? 12 : 26)
         .animation(reduced ? nil : LibraryMotion.glide, value: searching)
     }
 
@@ -744,8 +774,8 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             let request = advancedRequest
             let items = custom == nil ? index.results(for: filter) : (filtered ?? [])
             VStack(alignment: .leading, spacing: small ? 16 : 22) {
-                if custom == nil, filter == .all, let book = index.resume {
-                    resumeCard(book, small: small || width < 540)
+                if custom == nil, filter == .all {
+                    spotlight(width: width).printEntrance()
                 }
                 HStack(spacing: 12) {
                     Menu { filterMenu } label: {
@@ -758,10 +788,12 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                         Button("编辑专题") { details = index.items[id] }.foregroundStyle(LibraryPalette.pine)
                     }
                     Spacer(minLength: 0)
-                    Text("\(items.count) 项").inkNumber(items.count).foregroundStyle(LibraryPalette.muted).font(.callout)
-                    Button { listMode.toggle() } label: {
-                        Image(systemName: listMode ? "square.grid.2x2" : "list.bullet").font(.title3).frame(width: 40, height: 44)
-                    }.accessibilityLabel(listMode ? "封面视图" : "列表视图")
+                    if width >= 340 || items.isEmpty {
+                        Text("\(items.count) 项").inkNumber(items.count).foregroundStyle(LibraryPalette.muted).font(.callout)
+                    }
+                    if filter != .archived && filter != .inbox && !items.isEmpty {
+                        ShelfLayoutPicker(list: $listMode)
+                    }
                 }
                 if let custom {
                     HStack {
@@ -771,9 +803,14 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     }.font(.callout).foregroundStyle(LibraryPalette.pine)
                 }
                 if custom != nil && filtered == nil { ProgressView() }
-                else if items.isEmpty { emptyShelf }
-                else if listMode || filter == .archived || filter == .inbox {
-                    LazyVStack(spacing: 10) { ForEach(items) { line($0) } }
+                else if items.isEmpty {
+                    if custom != nil || filter != .all { emptyShelf }
+                } else if listMode || filter == .archived || filter == .inbox {
+                    LazyVStack(spacing: 10) {
+                        ForEach(items) { item in
+                            line(item).printEntrance(items.prefix(5).firstIndex { $0.id == item.id })
+                        }
+                    }
                 } else {
                     grid(items, small: small, width: width)
                 }
@@ -786,33 +823,20 @@ struct FamilyShelf<Add: View, Actions: View>: View {
         }
     }
 
-    private func resumeCard(_ item: ShelfItem, small: Bool) -> some View {
-        Button { open(item, resume: true) } label: {
-            HStack(spacing: small ? 20 : 46) {
-                Jacket(item: item).frame(width: small ? 89 : 126)
-                    .rotationEffect(.degrees(reduced ? 0 : -5))
-                VStack(alignment: .leading, spacing: small ? 8 : 13) {
-                    Label("上次读到", systemImage: "book").font(.callout).foregroundStyle(LibraryPalette.pine)
-                    Text(item.title).font(shelfHeading(small ? 24 : 34)).minimumScaleFactor(0.72).lineLimit(2)
-                    Text([item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · "))
-                        .font(small ? .caption : .callout).lineLimit(2)
-                    ShelfActionLabel(title: "接着读", small: small)
-                }
-                .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
+    @ViewBuilder
+    private func spotlight(width: CGFloat) -> some View {
+        let resume = index.resume
+        if let item = resume ?? index.books.first {
+            Button { open(item, resume: resume != nil) } label: {
+                ShelfSpotlight(item: item, continuing: resume != nil, width: width, active: active)
             }
-            .padding(.horizontal, small ? 18 : 46).padding(.vertical, small ? 20 : 26)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                ZStack {
-                    LibraryPalette.panel
-                    Image("LibraryLandscape").resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                        .mask(LinearGradient(colors: [.clear, .black.opacity(0.08), .black],
-                                             startPoint: small ? .top : .leading, endPoint: small ? .bottom : .trailing))
-                }
-            }.clipShape(RoundedRectangle(cornerRadius: small ? 16 : 20))
-        }.contextMenu { bookMenu(item) }
+            .buttonStyle(.plain)
+            .contextMenu { bookMenu(item) }
+        } else {
+            Menu { add(parent) } label: {
+                ShelfSpotlight(item: nil, continuing: false, width: width, active: active)
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        }
     }
 
     private var emptyShelf: some View {
@@ -832,7 +856,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     }
 
     private func grid(_ items: [ShelfItem], small: Bool, width: CGFloat) -> some View {
-        let count = width >= 735 ? 6 : width >= 540 ? 4 : width >= 300 ? 3 : 2
+        let count = max(2, Int((width + (small ? 17 : 26)) / (small ? 111 : 150)))
         let gap: CGFloat = small ? 17 : 26
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: count),
                          spacing: small ? 19 : 30) {
@@ -859,6 +883,8 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     }.font(.system(size: small ? 12 : 13)).foregroundStyle(LibraryPalette.muted)
                 }
                 .contextMenu { bookMenu(item) }.draggable(item.id)
+                // Keep the animated set stable as the window gains or loses columns.
+                .printEntrance(items.prefix(6).firstIndex { $0.id == item.id }.map { $0 + 1 }, hinge: true)
             }
         }
     }
@@ -881,7 +907,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             }
             more(item)
         }
-        .padding(13).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+        .padding(13).background(LibraryPalette.surface, in: RoundedRectangle(cornerRadius: 14))
         .shelfHighlight(radius: 12)
         .contextMenu { bookMenu(item) }.draggable(item.id)
     }
@@ -939,24 +965,4 @@ struct FamilyShelf<Add: View, Actions: View>: View {
         }
     }
 
-}
-
-private struct ShelfActionLabel: View {
-    let title: String
-    let small: Bool
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(title).lineLimit(1)
-            Image(systemName: "arrow.right")
-                .offset(x: hovered && !reduced ? 4 : 0)
-        }
-        .font(.system(size: small ? 13 : 14, weight: .semibold)).foregroundStyle(.white)
-        .padding(.horizontal, small ? 15 : 20).frame(height: 44)
-        .background(LibraryPalette.evergreen, in: RoundedRectangle(cornerRadius: 10))
-        .animation(reduced ? nil : LibraryMotion.touch, value: hovered)
-        .onHover { hovered = $0 }
-    }
 }

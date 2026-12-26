@@ -13,6 +13,7 @@
 		BC0000000000000000000061 /* NotebookViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000061; };
 		BC0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
 		BC0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
+		BC0000000000000000000099 /* ShelfSpotlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000099; };
 		BC0000000000000000000053 /* FolderIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
 		BC0000000000000000000054 /* FolderBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054; };
 		BC0000000000000000000055 /* PDFReaderViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000055; };
@@ -26,6 +27,7 @@
 		BD0000000000000000000061 /* NotebookViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000061; };
 		BD0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
 		BD0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
+		BD0000000000000000000099 /* ShelfSpotlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000099; };
 		BD0000000000000000000053 /* FolderIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
 		BD0000000000000000000054 /* FolderBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000054; };
 		BD0000000000000000000055 /* PDFReaderViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000055; };
@@ -65,6 +67,7 @@
 		AA0000000000000000000061 /* NotebookViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookViews.swift; sourceTree = "<group>"; };
 		AA0000000000000000000051 /* FamilyShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FamilyShelf.swift; sourceTree = "<group>"; };
 		AA0000000000000000000052 /* LibraryMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMotion.swift; sourceTree = "<group>"; };
+		AA0000000000000000000099 /* ShelfSpotlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShelfSpotlight.swift; sourceTree = "<group>"; };
 		AA0000000000000000000053 /* FolderIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderIndex.swift; sourceTree = "<group>"; };
 		AA0000000000000000000054 /* FolderBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderBrowser.swift; sourceTree = "<group>"; };
 		AA0000000000000000000055 /* PDFReaderViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFReaderViewport.swift; sourceTree = "<group>"; };
@@ -155,6 +158,7 @@
 				AA0000000000000000000061 /* NotebookViews.swift */,
 				AA0000000000000000000051 /* FamilyShelf.swift */,
 				AA0000000000000000000052 /* LibraryMotion.swift */,
+				AA0000000000000000000099 /* ShelfSpotlight.swift */,
 				AA0000000000000000000053 /* FolderIndex.swift */,
 				AA0000000000000000000054 /* FolderBrowser.swift */,
 				AA0000000000000000000055 /* PDFReaderViewport.swift */,
@@ -290,6 +294,7 @@
 				BC0000000000000000000061 /* NotebookViews.swift in Sources */,
 				BC0000000000000000000051 /* FamilyShelf.swift in Sources */,
 				BC0000000000000000000052 /* LibraryMotion.swift in Sources */,
+				BC0000000000000000000099 /* ShelfSpotlight.swift in Sources */,
 				BC0000000000000000000053 /* FolderIndex.swift in Sources */,
 				BC0000000000000000000054 /* FolderBrowser.swift in Sources */,
 				BC0000000000000000000055 /* PDFReaderViewport.swift in Sources */,
@@ -318,6 +323,7 @@
 				BD0000000000000000000061 /* NotebookViews.swift in Sources */,
 				BD0000000000000000000051 /* FamilyShelf.swift in Sources */,
 				BD0000000000000000000052 /* LibraryMotion.swift in Sources */,
+				BD0000000000000000000099 /* ShelfSpotlight.swift in Sources */,
 				BD0000000000000000000053 /* FolderIndex.swift in Sources */,
 				BD0000000000000000000054 /* FolderBrowser.swift in Sources */,
 				BD0000000000000000000055 /* PDFReaderViewport.swift in Sources */,

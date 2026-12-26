@@ -2,6 +2,7 @@
 (() => {
 'use strict'
 Object.assign(paths, {
+  snow: 'M12 2v20M3.34 7l17.32 10m0-10L3.34 17M9 4l3 3 3-3M9 20l3-3 3 3M4 10l4-.25L7 6m10 12-1-3.75 4-.25M17 6l-1 3.75 4 .25M4 14l4 .25L7 18',
   folder:'M2 7V5q0-1 1-1h6l2 3h10q1 0 1 1v11q0 1-1 1H3q-1 0-1-1ZM2 10h20',
   discover:'M2 8 12 2l10 6H2zM5 11v7m5-7v7m4-7v7m5-7v7M3 21h18',
   expand:'m6 9 6 6 6-6', clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
@@ -130,9 +131,12 @@ function draw() {
 }
 function shelf() {
   const current = books[0]
+  const progress = Math.round((positions[0]+1)*100/current.pages.length)
   const hero = '<button class="hero paper" data-do="read:0">'+panorama+'<span class="feature">'+cover(current)+'</span><span class="resume">'+
-    '<span class="eyebrow">'+icon('book',17)+'上次读到</span><span class="bigtitle">'+current.title+'</span><span class="byline">'+current.author+
-    ' · 第 '+(positions[0]+1)+' / '+current.pages.length+' 节</span><span class="primary start">接着读'+icon('arrow',17)+'</span></span></button>'
+    '<span class="eyebrow">'+icon('snow',17)+'继续阅读</span><span class="bigtitle">'+current.title+'</span><span class="byline">'+current.author+
+    ' · 第 '+(positions[0]+1)+' / '+current.pages.length+' 节</span>'+
+    '<span class="meter"><progress aria-label="阅读进度" max="100" value="'+progress+'"></progress>'+progress+'%</span>'+
+    '<span class="primary start">接着读'+icon('arrow',17)+'</span></span></button>'
   const ids = itemIDs.filter(i=>!view.filter || books[i].format===view.filter)
   return hero+'<div class="section-head"><h2>'+button('shelf-filter',(view.filter || '全部藏书')+icon('expand',17))+'</h2><small>'+ids.length+' 项</small>'+
     round('layout',list?'grid':'list',list?'封面视图':'列表视图')+'</div><div class="'+(list?'list':'cards')+'">'+ids.map(id=>
@@ -341,6 +345,7 @@ function emptyStart() {
 }
 function settings() {
   dialog('设置',option('theme',document.documentElement.classList.contains('dark')?'sun':'moon','切换日间与夜晚')+
+    option('scene','snow','书架主题 · '+({blue:'经典蓝',still:'静谧雪夜'}[document.documentElement.dataset.scene] || '圣诞飘雪'))+
     option('device','lock',authorized?'预览未授权的设备':'返回我的设备')+
     quiet(authorized?'我的设备可以查看人物和私人笔记。':'未授权设备只显示原有书库，人物和相关提示一起隐藏。')+
     rule+(authorized?option('privacy','leaf','模型处理 · 仅本地')+option(emptyTrial?'reset':'empty',emptyTrial?'people':'user',emptyTrial?'重新载入示例人物':'试用空白人物库'):'')+
@@ -364,6 +369,12 @@ function perform(action) {
     case 'empty': return dialog('试用空白人物库',quiet('重新开始会清空本次预览里的人物、私人笔记和往来。书架、独立笔记和随书笔记会保留。')+button('begin-empty','从空库开始','primary'))
     case 'begin-empty': return emptyStart()
     case 'reset': return location.replace(location.pathname+'?demo=1')
+    case 'scene': return dialog('书架主题',option('style:snow','snow','圣诞飘雪')+
+      option('style:still','moon','静谧雪夜')+option('style:blue','book','经典蓝'))
+    case 'style':
+      if (a==='snow') delete document.documentElement.dataset.scene
+      else document.documentElement.dataset.scene=a
+      return sheet.close()
     case 'theme': document.documentElement.classList.toggle('dark'); return settings()
     case 'device':
       authorized=!authorized

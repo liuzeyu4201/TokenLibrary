@@ -5,16 +5,16 @@ import UIKit
 import AppKit
 #endif
 
-/// One paper-and-ink palette for iPhone and Mac. Night uses the same hues on a dark sheet
-/// so secondary text stays readable instead of turning into system gray on the wrong background.
+/// Adaptive shelf and control colors. Reader paper is chosen independently.
 enum LibraryPalette {
-    static let ink = adaptive(light: (0x24, 0x2D, 0x2A), dark: (0xF2, 0xF1, 0xE9))
-    static let muted = adaptive(light: (0x67, 0x6F, 0x66), dark: (0xB0, 0xBE, 0xB4))
-    static let paper = adaptive(light: (0xFB, 0xFA, 0xF6), dark: (0x16, 0x20, 0x1E))
-    static let panel = adaptive(light: (0xF1, 0xF1, 0xE9), dark: (0x20, 0x2D, 0x28))
-    static let pine = adaptive(light: (0x21, 0x56, 0x49), dark: (0xA3, 0xD5, 0xBC))
-    static let selected = adaptive(light: (0xDF, 0xE8, 0xDC), dark: (0x31, 0x4B, 0x42))
-    static let evergreen = Color(red: 0.13, green: 0.34, blue: 0.286)
+    static let ink = adaptive(light: (0x13, 0x20, 0x41), dark: (0xEC, 0xF3, 0xFF))
+    static let muted = adaptive(light: (0x53, 0x64, 0x80), dark: (0xAD, 0xBF, 0xDC))
+    static let paper = adaptive(light: (0xF7, 0xFA, 0xFF), dark: (0x0B, 0x13, 0x27))
+    static let panel = adaptive(light: (0xEB, 0xF1, 0xFC), dark: (0x14, 0x21, 0x3B))
+    static let pine = adaptive(light: (0x22, 0x46, 0xB7), dark: (0xA5, 0xC4, 0xFF))
+    static let selected = adaptive(light: (0xD5, 0xE4, 0xFF), dark: (0x25, 0x3F, 0x70))
+    static let evergreen = Color(red: 0.14, green: 0.29, blue: 0.78)
+    static let surface = adaptive(light: (0xFF, 0xFF, 0xFF), dark: (0x19, 0x2A, 0x4A))
 
     private static func adaptive(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
         #if canImport(UIKit)

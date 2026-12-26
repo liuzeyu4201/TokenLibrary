@@ -1,0 +1,107 @@
+/* Shared with the native SnowLibrary asset. Keep the reading pane free of snow. */
+:root {
+  --bg: #f7faff; --panel: #ebf1fc; --ink: #132041; --muted: #536480; --hair: #cfdbec;
+  --pine: #2246b7; --button: #244ac7; --hover: #244ac710; --mark: #315bd6;
+  --tint: #d5e4ff; --shadow: #0e22522b; --field: #ffffffaa;
+}
+:root.dark {
+  --bg: #0b1327; --panel: #14213b; --ink: #ecf3ff; --muted: #adbfdd; --hair: #293b56;
+  --pine: #a5c4ff; --hover: #bad2ff14; --mark: #a8c9ff; --tint: #253f70; --field: #ffffff07;
+}
+:focus-visible { outline-color: var(--pine) }
+.brand { color: var(--ink) }
+.brand path:first-child { fill: #254dcf }
+.brand path:nth-child(2) { fill: #fafcff }
+.brand path:last-child { fill: #f04661 }
+#sidebar nav button:not([aria-current]):hover, .who button:hover, .soft:hover { background: var(--hover) }
+#sidebar nav button[aria-current], .primary {
+  border-radius: 11px;
+  background: linear-gradient(#4267ec,#2045bf);
+  color: white;
+  box-shadow: 0 5px 14px #1c46b827;
+}
+#sidebar nav button[aria-current] svg { color: inherit }
+.primary:not(:disabled):hover { background: #1c3caa }
+.who, kbd { border-color: var(--hair) }
+#tabs { background: var(--bg); border-color: var(--hair) }
+#tabs button { color: var(--muted) }
+#tabs button[aria-current] { color: var(--pine) }
+#header .search { color: var(--muted); background: var(--panel); border-color: var(--hair) }
+#header .search:hover, #header .search:focus-within { box-shadow: 0 0 0 1.5px var(--pine) }
+.hero.paper {
+  width: 100%; min-height: clamp(242px,23vw,334px); padding: 26px 5%;
+  position: relative; isolation: isolate; border-radius: 24px;
+  justify-content: start; text-align: left; overflow: hidden;
+  background: #030f3c; color: white;
+}
+.hero .landscape, .hero .frost, .hero .feature { display: none }
+.hero.paper::before {
+  content: ""; position: absolute; inset: 0 0 0 auto; width: 100%; z-index: -2;
+  background: linear-gradient(90deg,#030f3c70 0%,#030f3c45 38%,transparent 58%),
+    url("../../../clients/Assets.xcassets/SnowLibrary.imageset/SnowLibrary.png") right center / cover;
+  transform-origin: 93% 14%;
+}
+.hero.paper::after {
+  content: ""; position: absolute; inset: 0 0 0 auto; width: 72%; z-index: -1;
+  pointer-events: none; opacity: 1; mix-blend-mode: normal;
+  mask-image: linear-gradient(90deg, transparent,black 28%);
+  background-image: radial-gradient(circle at 35px 28px,#fff 0.8px,transparent 1.7px),
+                    radial-gradient(circle at 105px 76px,#ffffffae 1.3px,transparent 2.3px),
+                    radial-gradient(circle at 7px 26px,#fafcff97 0.5px,transparent 1.5px);
+  background-size: 123px 130px, 171px 184px, 74px 98px;
+}
+.hero .resume { width: 47%; min-width: 0; text-align: left; flex: none }
+.hero .eyebrow { color: #d7e8ff; font-size: 13px; letter-spacing: .14em }
+.hero .eyebrow::after { content: ""; width: 24px; height: 1px; background: #ffffff8f }
+.hero .bigtitle { color: white; font-size: clamp(30px,3.25vw,42px); margin: 12px 0 }
+.hero .byline, .hero .meter { color: #eff5ff }
+.hero .meter { margin-top: 13px; max-width: 222px; white-space: nowrap }
+.hero .bar { background: #fff4 }
+.hero .bar i { background: white }
+.hero progress { display: block; border: 0; min-width: 0; flex: 1; height: 3px; appearance: none; background: #fff4 }
+.hero progress::-webkit-progress-bar { background: transparent }
+.hero progress::-webkit-progress-value { background: white }
+.hero progress::-moz-progress-bar { background: white }
+.hero .primary.start, .hero .primary.start:hover {
+  background: white; color: #10265f; border-radius: 32px; padding: 0 22px; margin-top: 18px;
+}
+:root[data-scene="blue"] .hero::before { background: linear-gradient(125deg,#03103e,#254fc5 65%,#0cc2df) }
+:root[data-scene] .hero::after { display: none }
+:root[data-scene="blue"] .hero .feature {
+  position: absolute; display: block; width: min(13%,135px); right: 12%; transform: rotate(8deg);
+}
+@media(max-width:820px) {
+  #header .search:not(.edit) { background: none; box-shadow: none }
+  #header .add { border-radius: 50% }
+  .hero.paper { min-height: 206px; padding: 18px 5%; border-radius: 18px }
+  .hero.paper::before { box-shadow: inset 55vw 0 26vw -15vw #030f3ce0 }
+  .hero .resume { width: 60% }
+  .hero .eyebrow { font-size: 11px }
+  .hero .bigtitle { font-size: 25px; margin: 8px 0 }
+  .hero .meter { max-width: 145px; margin-top: 10px; font-size: 12px }
+  .hero .primary.start { margin-top: 12px; min-height: 38px; padding: 0 16px }
+  :root[data-scene="blue"] .hero .feature { width: 23%; right: 9% }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .hero.paper::before { transition: transform .7s cubic-bezier(.2,.75,.28,1) }
+  .hero.paper::after { animation: snowfall 17s linear infinite }
+  .hero .start svg, #header .search { transition: transform .3s, box-shadow .25s }
+  .hero:hover .start svg { transform: translateX(4px) }
+  .hero:hover::before { transform: scale(1.028) }
+  .hero .resume, .cards>.tile:nth-child(-n+6) { animation: arrive .56s cubic-bezier(.14,.82,.21,1) backwards }
+  .cards>.tile:nth-child(2) { animation-delay: .04s }
+  .cards>.tile:nth-child(3) { animation-delay: .08s }
+  .cards>.tile:nth-child(4) { animation-delay: .12s }
+  .cards>.tile:nth-child(5) { animation-delay: .16s }
+  .cards>.tile:nth-child(6) { animation-delay: .20s }
+  .cards .cover { transition: transform .48s cubic-bezier(.2,.9,.3,1), box-shadow .4s; transform-origin: left }
+  .cards .book:hover .cover { transform: perspective(560px) translateY(-7px) rotateY(-12deg); box-shadow: 4px 13px 21px #0c133035 }
+  dialog[open] { animation: arrive .26s ease-out }
+}
+@media(prefers-reduced-motion:reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important }
+  .hero.paper::after { display: none }
+  .cards .book:hover .cover { transform: none }
+}
+@keyframes snowfall { to { background-position: 0 260px, 0 552px, 0 196px } }
+@keyframes arrive { from { opacity: 0; transform: translateY(15px) } }
