@@ -4,7 +4,7 @@
 
 Mac 和 iPhone 的[家庭图书馆](product/family-library/README.md)现有「书架」「文件夹」「笔记」「找书」四个入口。可[试用早期精简版](product/family-library/simple.html)或查看[功能取舍与验收](product/family-library/ui-review.md)。
 
-「人物」尚在设计阶段。可阅读[产品方案](product/people.md)、[试用交互原型](product/family-library/people.html)或查看[实施与验收计划](plans/people.md)。
+「人物」、[笔记目录](product/family-library/people.html#notes)和[随书笔记](product/family-library/people.html#book)尚在设计阶段。可阅读[产品方案](product/people.md)、[试用交互原型](product/family-library/people.html)或查看[实施与验收计划](plans/people.md)。
 
 ## 按读者
 

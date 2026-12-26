@@ -125,8 +125,8 @@ button span { min-width: 0 }
 .identity .seal { width: 68px; height: 68px; font-size: 32px }
 .memory { margin: 23px 0 18px; font-size: 16px; line-height: 1.88 }
 .memory p { margin: 4px 0 }
-.profile .apart,.related .apart { margin-top: 22px; min-height: 44px; border-bottom: 1px solid var(--hair); padding-bottom: 4px }
-.profile h3,.related h3,dialog .apart h3 { font: 700 20px var(--serif) }
+.profile .apart { margin-top: 22px; min-height: 44px; border-bottom: 1px solid var(--hair); padding-bottom: 4px }
+.profile h3,dialog .apart h3 { font: 700 20px var(--serif) }
 .profile .quiet { padding-top: 14px }
 .commitment { border-radius: 12px; background: var(--panel); padding: 0 7px }
 .commitment b { color: var(--pine) }
@@ -136,11 +136,6 @@ button span { min-width: 0 }
 .attr { border-bottom: 1px solid var(--hair); padding: 14px 0 }
 .attr span { max-width: 70% }
 .task-text { font-size: 17px; line-height: 1.65; margin: 18px 0 }
-.source { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; padding: 15px; border-radius: 12px; background: var(--panel) }
-.source .cover { width: 52px }
-.source .quiet { margin: 6px 0 0 }
-#copy-status { margin-top: 10px }
-#greeting { min-height: 142px }
 .scopes { display: flex; gap: 8px; overflow: auto }
 .scopes button { color: var(--muted); border-radius: 30px; background: var(--panel); white-space: nowrap; padding: 0 14px; min-height: 36px; font-size: 14px }
 .scopes button.active { color: white; background: var(--button) }
@@ -155,7 +150,6 @@ body.reading #sidebar,body.reading #tabs { display: none }
 .reading article h2 { margin: 8px 0 32px; font-size: 1.65em }
 .reading article p { margin: 0 0 1.25em }
 .reading article small { font-family: -apple-system, sans-serif }
-.reading article .line,.related { font: 15px/1.6 -apple-system, sans-serif }
 .reader-foot { max-width: 690px; margin: auto; padding-inline: 0; border-top: 1px solid var(--hair) }
 @media(max-width:1020px) {
   .spread { display: block }
@@ -178,7 +172,7 @@ body.reading #sidebar,body.reading #tabs { display: none }
   .edit { flex: 1; padding-inline: 10px; background: var(--panel); justify-content: start }
   #feedback:not(:empty) { bottom: calc(76px + env(safe-area-inset-bottom)); font-size: 14px }
   .section-head { margin: 16px 0 10px }
-  .profile .apart,.related .apart { margin-top: 18px }
+  .profile .apart { margin-top: 18px }
   .identity { gap: 14px }
   .identity .seal { width: 57px; height: 57px; font-size: 27px }
   .identity h2 { font-size: 26px }
@@ -204,4 +198,77 @@ body.reading #sidebar,body.reading #tabs { display: none }
   .start { padding-inline: 12px }
   .scopes { gap: 5px }
   .scopes button { padding-inline: 7px }
+}
+
+/* The note directory has its own tree. A book or person owns a small list instead. */
+.notebooks { display: grid; grid-template-columns: minmax(264px,30%) minmax(0,1fr); gap: clamp(18px,2.6vw,42px) }
+.note-tree { border-right: 1px solid var(--hair); padding-right: clamp(12px,1.7vw,26px); min-width: 0; overflow-x: auto }
+.note-tree>.apart { margin: 22px 0 4px; padding-left: 9px }
+.note-tree h3 { font-size: 14px; font-weight: 500; color: var(--muted) }
+.branch { display: flex; align-items: center; border-radius: 10px; margin-block: 2px; min-width: 184px; padding-inline: 2px }
+.branch:hover { background: var(--hover) }
+.branch.selected { background: var(--tint); color: var(--pine); font-weight: 600 }
+.branch.selected small { color: var(--pine) }
+.branch svg { color: var(--pine) }
+.branch .round { width: 36px; height: 36px }
+.branch .indent,.branch .round:first-child { flex: none; width: 28px }
+.branch .round:first-child svg { width: 16px }
+.branch .round:last-child { color: var(--muted) }
+.branch .round:last-child svg { color: inherit }
+.branch .folder-jump:last-child { padding-right: 16px }
+.folder-jump { flex: 1; min-height: 46px; text-align: left; min-width: 0; gap: 10px }
+.folder-jump span { flex: 1 }
+.folder-jump small { font-variant-numeric: tabular-nums }
+.subtree { padding-left: 17px }
+.note-page { min-width: 0 }
+.nb-section { padding-bottom: 7px; border-bottom: 1px solid var(--hair); min-height: 49px }
+.nb-section h2 { font-size: 22px }
+.nb-section small { margin-right: auto; white-space: nowrap }
+.note-line { display: flex; align-items: center; border-bottom: 1px solid var(--hair) }
+.note-line .line { flex: 1; min-width: 0; border: 0; padding-inline: 4px }
+.note-line small,.note-line b,.folder-jump span,.reading #header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.note-line .round { color: var(--muted) }
+.trail { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); flex-wrap: wrap; margin-bottom: 6px }
+.trail button { font-weight: 400; min-height: 36px }
+#folder-error { color: var(--mark) }
+.volume .cover { width: 98px }
+dialog .nb-section { margin-top: 18px }
+dialog .nb-section h2 { font-size: 20px }
+.volume-row { padding: 0 4px 16px; border-bottom: 1px solid var(--hair) }
+.volume-row .cover { width: 44px }
+.volume-row div { flex: 1 }
+.volume-row b { font: 700 19px var(--serif) }
+.volume-row small { display: block; margin-top: 5px }
+dialog :is(.nb-section,.volume-row)~.quiet { margin: 14px 0 }
+dialog :is(.nb-section,.volume-row)~.option { margin-top: 8px; color: var(--pine) }
+.reader-actions,.reading #header button { display: flex; align-items: center; flex: none; white-space: nowrap }
+.reader-actions { gap: 4px }
+.reading #header .note-place {font-size: 14px; color: var(--muted); font-weight: 400 }
+.note-paper { margin: 4vh auto; max-width: 670px; width: 100% }
+.note-paper input,.note-paper textarea { background: transparent; border: none; padding: 0; border-radius: 0; outline: none }
+.note-paper input { font: 700 clamp(26px,3.1vw,36px)/1.5 var(--serif); padding-block: 6px 14px; border-bottom: 1px solid var(--hair) }
+.note-paper textarea { margin-top: 22px; font: 400 18px/1.95 var(--serif); min-height: 44vh; resize: none; field-sizing: content }
+.note-paper input:focus { border-color: var(--pine) }
+.clipping { margin-top: 20px; padding: 8px 16px 0; border-left: 3px solid var(--tint); color: var(--muted) }
+.clipping p { font: 400 16px/1.85 var(--serif) }
+.clipping .action { text-align: left; font-size: 14px }
+@media(max-width:960px) {
+  .notebooks { display: block }
+  .narrow-folders { margin-bottom: 20px }
+  .narrow-folders h2,.nb-section h2 { font-size: 20px }
+  .branch { border-bottom: 1px solid var(--hair); border-radius: 0; padding: 0; margin: 0 }
+  .branch .indent { display: none }
+  .branch .folder-jump { padding-left: 4px; min-height: 52px; font-size: 16px }
+  .branch .round { width: 44px; height: 44px }
+  .branch .folder-jump:last-child { padding-right: 44px }
+  .trail .action { min-height: 44px }
+  .note-paper { margin-top: 1vh }
+  .note-line .note-icon { height: 48px; width: 38px }
+  .volume .cover { width: 82px }
+}
+@media(max-width:420px) {
+  .reader-actions { gap: 0 }
+  .reader-actions .action { gap: 4px; font-size: 14px }
+  .reading #header .action { gap: 2px }
+  .reading #header strong { font-size: 14px }
 }
