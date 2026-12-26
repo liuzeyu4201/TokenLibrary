@@ -56,7 +56,10 @@ struct TokenLibraryApp: App {
             TokenLibraryRoot()
         }
         .defaultSize(width: 1100, height: 720)
-        .commands { LibrarySettingsCommands() }
+        .commands {
+            LibrarySettingsCommands()
+            LibraryActionCommands()
+        }
     }
 }
 

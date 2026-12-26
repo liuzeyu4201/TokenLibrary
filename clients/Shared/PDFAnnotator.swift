@@ -231,6 +231,17 @@ public enum PDFAnnotator {
         document.dataRepresentation()
     }
 
+    /// A click on the right page of a spread must never fall back to the left page.
+    static func pointComment(on page: PDFPage, in document: PDFDocument, at point: CGPoint) -> PDFTextAnnotation {
+        let crop = page.bounds(for: .cropBox)
+        var comment = PDFExport.fallbackComment(on: page, in: document, text: "")
+        comment.width = min(comment.width, crop.width)
+        comment.height = min(comment.height, crop.height)
+        comment.x = min(max(point.x - 8, crop.minX), crop.maxX - comment.width)
+        comment.y = min(max(point.y - comment.height + 8, crop.minY), crop.maxY - comment.height)
+        return comment
+    }
+
     public static var supportsHandwriting: Bool { false }
 
     @MainActor

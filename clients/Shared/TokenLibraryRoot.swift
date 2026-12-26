@@ -2029,6 +2029,8 @@ struct PDFReaderView: View {
     @State private var hasSelection = false
     @State private var commentPresented = false
     @State private var commentDraft = ""
+    @State private var commentAnchors: [PDFTextAnnotation] = []
+    @State private var commentSource: UUID?
     @State private var hint = ""
     @State private var annotationsPresented = false
     @State private var inspectorPresented = false
@@ -2074,11 +2076,16 @@ struct PDFReaderView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
                     .toolbar { readerToolbar(document) }
-                    .alert("文字备注",isPresented:$commentPresented) {
-                        TextField("备注内容",text:$commentDraft)
+                    #if os(macOS)
+                    .focusedSceneValue(\.pdfReader, readerActions)
+                    #endif
+                    .alert("添加批注",isPresented:$commentPresented) {
+                        TextField("写下你的想法",text:$commentDraft)
                         Button("取消",role:.cancel) {}
-                        Button("添加",action:addComment).disabled(commentDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    } message: { Text("备注放在选区或当前页。") }
+                        Button("保存",action:addComment).disabled(commentDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    } message: {
+                        if let first = commentAnchors.first { Text("第 \(first.pageIndex + 1) 页") }
+                    }
                     .sheet(isPresented:$annotationsPresented) { annotationsSheet }
                     .sheet(isPresented:$inspectorPresented) { inspectorSheet(document) }
                     .sheet(isPresented:$excerptPresented) { excerptSheet }
@@ -2117,9 +2124,7 @@ struct PDFReaderView: View {
             if !hint.isEmpty && !hint.hasPrefix("已保存") {
                 Text(hint).font(.footnote).foregroundStyle(LibraryPalette.muted).padding(8)
             }
-            PDFKitView(pdfDoc:$pdfDoc,handle:handle,initialPage:initialPage,onPageChange:{ doc, index in
-                if index != pageNumber - 1 { pageChanged(doc, index) }
-            },onInstalled:installedPDF)
+            pdfCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     if pdfDoc == nil && hint.isEmpty { ProgressView("正在打开 PDF…") }
@@ -2167,6 +2172,35 @@ struct PDFReaderView: View {
             #endif
         }
     }
+    private var pdfCanvas: PDFKitView {
+        var canvas = PDFKitView(pdfDoc: $pdfDoc, handle: handle, initialPage: initialPage, onPageChange: { doc, index in
+            if index != pageNumber - 1 { pageChanged(doc, index) }
+        }, onInstalled: installedPDF)
+        #if os(macOS)
+        canvas.actions = readerActions
+        #endif
+        return canvas
+    }
+    #if os(macOS)
+    private var readerActions: PDFReaderActions? {
+        guard sourceIsCurrent, !commentPresented, !excerptPresented, !annotationsPresented, !inspectorPresented else { return nil }
+        return PDFReaderActions(canMark: hasSelection && selectedPagesHaveOriginalText, focused: focusedReading,
+                                searching: focusedField == .search) { action, anchor in
+            guard sourceIsCurrent else { return }
+            (handle.view as? PDFLayoutView)?.dismissBar()
+            switch action {
+            case .highlight: addHighlight()
+            case .comment: beginComment(at: anchor)
+            case .excerpt: beginExcerpt()
+            case .manage: annotationDocument = document; annotationsPresented = true
+            case .jump:
+                focusedReading = false
+                focusedField = .page
+            case .focus: setFocus(!focusedReading)
+            }
+        }
+    }
+    #endif
     private var readerControls:some View {
         HStack(spacing: 4) {
             pageControls
@@ -2281,10 +2315,16 @@ struct PDFReaderView: View {
             }
             if hasSelection && selectedPagesHaveOriginalText {
                 Button("高亮", action: addHighlight)
+                    #if os(macOS)
+                    .help(PDFCommand.highlight.help)
+                    #endif
                 Button("摘录", action: beginExcerpt).accessibilityLabel("摘录到笔记")
+                    #if os(macOS)
+                    .help(PDFCommand.excerpt.help)
+                    #endif
             }
             Menu {
-                Button("文字备注") { commentDraft="";commentPresented=true }
+                Button("添加批注…") { beginComment() }
                 Button("管理批注") { annotationDocument=document;annotationsPresented=true }
             } label: { Label("批注", systemImage: "text.bubble") }
             Menu {
@@ -2440,14 +2480,35 @@ struct PDFReaderView: View {
         let records=PDFAnnotator.highlight(in:view).map { item in var value=item;value.pdfBlobId=document.pdfBlobId;return value }
         guard !records.isEmpty else { hint="请先选中需要高亮的文字。扫描页可以使用文字备注。";return }
         if model.savePDFAnnotations(document:document,store:store,base:annotations,proposed:annotations+records) {
+            view.clearSelection()
             hint="已保存高亮，可在“管理批注”中修改或删除。"
         }
     }
+    // Freeze page coordinates before the alert takes focus and PDFKit changes its selection.
+    private func beginComment(at anchor: PDFTextAnnotation? = nil) {
+        guard sourceIsCurrent, let view = handle.view, view.document === pdfDoc,
+              let source = readingState.source else { return }
+        commentAnchors = anchor.map { [$0] } ?? PDFAnnotator.comment(in: view, text: "")
+        guard !commentAnchors.isEmpty else { hint = "请在书页上选择批注位置。"; return }
+        commentSource = source.instanceID
+        commentDraft = ""
+        commentPresented = true
+    }
     func addComment() {
-        guard sourceIsCurrent,let view=handle.view,let document else { hint="原文件已变化，请等待页面重新载入。";return }
-        let records=PDFAnnotator.comment(in:view,text:commentDraft).map { item in var value=item;value.pdfBlobId=document.pdfBlobId;return value }
-        guard !records.isEmpty else { hint="无法添加备注，请确认页面已打开。";return }
-        if model.savePDFAnnotations(document:document,store:store,base:annotations,proposed:annotations+records) { hint="已保存文字备注。" }
+        guard sourceIsCurrent, let document, let commentSource, commentSource == readingState.source?.instanceID
+        else { hint = "原文件已变化，请重新选择批注位置。"; return }
+        let text = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !commentAnchors.isEmpty else { return }
+        let records = commentAnchors.map { anchor in
+            var record = anchor
+            record.pdfBlobId = document.pdfBlobId
+            record.text = text
+            return record
+        }
+        if model.savePDFAnnotations(document:document,store:store,base:annotations,proposed:annotations+records) {
+            handle.view?.clearSelection()
+            hint = "已保存批注。"
+        }
     }
     func findText() {
         guard let pdfDoc,!searchText.isEmpty else { return }
@@ -2716,16 +2777,13 @@ struct SettingsView: View {
     }
 }
 
+#if canImport(UIKit)
 private final class PDFLayoutView:PDFView {
     var onLayout:(()->Void)?
-    #if canImport(UIKit)
     override func layoutSubviews() { super.layoutSubviews();onLayout?() }
     override func didMoveToWindow() { super.didMoveToWindow();setNeedsLayout();onLayout?() }
-    #else
-    override func layout() { super.layout();onLayout?() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow();needsLayout=true;onLayout?() }
-    #endif
 }
+#endif
 
 struct PDFKitView: ViewRepresentable {
     @Binding var pdfDoc: PDFDocument?
@@ -2733,6 +2791,9 @@ struct PDFKitView: ViewRepresentable {
     var initialPage:Int = 0
     var onPageChange: (PDFDocument,Int) -> Void = { _,_ in }
     var onInstalled: (PDFDocument) -> Void = { _ in }
+    #if os(macOS)
+    var actions: PDFReaderActions?
+    #endif
     func makeCoordinator() -> Coordinator { Coordinator(handle:handle,onPageChange:onPageChange) }
     #if canImport(UIKit)
     func makeUIView(context: Context) -> PDFView { make(context) }
@@ -2765,6 +2826,9 @@ struct PDFKitView: ViewRepresentable {
     }
     func apply(_ view:PDFView,_ context:Context) {
         handle.view=view;context.coordinator.onPageChange=onPageChange
+        #if os(macOS)
+        (view as? PDFLayoutView)?.readerActions = actions
+        #endif
         if context.coordinator.requestedDocument !== pdfDoc {
             context.coordinator.installing=true
             let installationID=UUID();context.coordinator.installationID=installationID

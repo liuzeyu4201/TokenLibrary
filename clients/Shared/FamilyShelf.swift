@@ -304,6 +304,16 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             if case .topic(let id) = filter, !snapshot.topics.contains(where: { $0.id == id }) { filter = .all }
         }
         .onChange(of: active) { if !active { focused = false } }
+        #if os(macOS)
+        .focusedSceneValue(\.activeShelf, active && details == nil && !creatingFolder && !newTopic && !advanced && !choosingFolder
+            ? ShelfActions(navigate: navigate, search: {
+                searching = true
+                focused = true
+            }, newFolder: {
+                folderDraft = ""
+                creatingFolder = true
+            }, newNote: { model.newNote(in: parent) }) : nil)
+        #endif
         .sheet(isPresented: $choosingFolder) { destinationPicker }
         .sheet(isPresented: $advanced) {
             CatalogFilterSheet(initial: custom ?? CatalogViewFilters(), initialSort: sort,
@@ -506,7 +516,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             }
             #if os(macOS)
             if model.query.isEmpty && !searching {
-                Button("⌘ K") { focused = true }.keyboardShortcut("k")
+                Button("⌘ K") { focused = true }
                     .font(.caption).padding(4).overlay { RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.25)) }
             }
             #endif
