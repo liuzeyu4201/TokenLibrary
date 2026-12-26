@@ -99,6 +99,7 @@ make start
 | 命令 | 用途 |
 | --- | --- |
 | `make lan-start` / `make lan-status` / `make lan-stop` | 启动家庭服务、检查 HTTPS、关闭局域网入口 |
+| `make mac-package` / `make mac-install` | [生成 Mac 安装包，或安装并打开新版](docs/operations/home-lan.md#安装和更新-mac-客户端) |
 | `make ios-install` / `make ios-status` / `make ios-update` | 首次安装绑定、查看状态、手动检查更新 |
 | `make ios-auto` / `make ios-disable` | 启用或停止 Mac 定时更新 iPhone |
 | `make start mode=middleware` | 启动 PostgreSQL |

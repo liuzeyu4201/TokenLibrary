@@ -221,6 +221,9 @@ struct EditorWebContent: ViewRepresentable {
         view.navigationDelegate=context.coordinator
         view.uiDelegate=context.coordinator
         context.coordinator.webView=view;handle.coordinator=context.coordinator
+        #if os(macOS)
+        Coordinator.openEditors.add(context.coordinator)
+        #endif
         context.coordinator.loadEditor(index:EditorBundle.indexHTML(in:.main),in:view)
         return view
     }
@@ -255,6 +258,7 @@ struct EditorWebContent: ViewRepresentable {
         var onOpenLink:(URL)->Void
         var ready:Bool { !detached && host.isReady(attempt) }
         #if os(macOS)
+        static let openEditors = NSHashTable<Coordinator>.weakObjects()
         private var imagePanel:NSOpenPanel?
         #endif
         init(markdown:String,host:EditorHostState,readOnly:Bool,searchText:String,onPersist:@escaping(DocumentStore)->Void,onError:@escaping(String)->Void,onOpenLink:@escaping(URL)->Void) {
