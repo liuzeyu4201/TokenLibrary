@@ -23,7 +23,6 @@ struct FolderBrowser<Actions: View>: View {
     let open: (ShelfItem) -> Void
     let visit: (String) -> Void
     let locate: (ShelfItem) -> Void
-    let create: () -> Void
     @ViewBuilder var actions: (ShelfItem) -> Actions
 
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -155,11 +154,6 @@ struct FolderBrowser<Actions: View>: View {
                     .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                     .frame(width: 33, height: 36)
             }.disabled(typeSize.isAccessibilitySize).accessibilityLabel(rows ? "文件夹卡片" : "紧凑列表")
-            Button(action: create) {
-                Label("新建文件夹", systemImage: "folder.badge.plus").labelStyle(.iconOnly)
-                    .frame(width: 38, height: 36)
-                    .background(LibraryPalette.selected, in: RoundedRectangle(cornerRadius: 10))
-            }.help("新建文件夹")
         }
         .font(.system(size: 16)).foregroundStyle(LibraryPalette.pine)
         .padding(.bottom, 10).overlay(alignment: .bottom) { Divider() }
@@ -241,9 +235,8 @@ struct FolderBrowser<Actions: View>: View {
                 FolderArtwork(color: LibraryPalette.evergreen, covers: [], expanded: true)
                     .frame(width: 140, height: 96).printEntrance(0, hinge: true)
                 Text("这里还没有内容").font(.custom("Songti SC Bold", size: 23)).printEntrance(1)
-                Text("新建一个文件夹，或从右上角添加图书。")
+                Text("点右上角的「＋」导入文件或新建文件夹。")
                     .font(.subheadline).foregroundStyle(LibraryPalette.muted).multilineTextAlignment(.center)
-                Button("新建文件夹", action: create).buttonStyle(InkButtonStyle(prominent: true))
             }.padding(.top, 42).frame(maxWidth: .infinity)
         }
     }

@@ -49,10 +49,6 @@ extension View {
         }
     }
 
-    func shelfScroll() -> some View {
-        modifier(ShelfScroll())
-    }
-
     func inkPress(_ pressed: Bool) -> some View {
         modifier(InkPress(pressed: pressed))
     }
@@ -63,21 +59,6 @@ extension View {
 
     func inkNumber(_ value: Int) -> some View {
         modifier(InkCounter(value: value))
-    }
-}
-
-/// Only the leading and trailing edges of the viewport move. SwiftUI runs
-/// the transforms directly from the scroll phase, without per-frame state writes.
-private struct ShelfScroll: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    func body(content: Content) -> some View {
-        content.scrollTransition(reduced ? .identity : .interactive, axis: .vertical) { view, phase in
-            view
-                .opacity(phase.isIdentity ? 1 : 0.74)
-                .scaleEffect(phase.isIdentity ? 1 : 0.95)
-                .rotation3DEffect(.degrees(phase.value * -9), axis: (1, 0, 0), perspective: 0.36)
-        }
     }
 }
 

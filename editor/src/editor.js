@@ -188,6 +188,8 @@ function flushRichChanges() {
   }
   return markdown;
 }
+const modePicker = document.getElementById('mode-picker');
+const insertMenu = document.getElementById('insert-menu');
 function switchMode(next) {
   if (readOnly && next !== 'read') return;
   sourceTabExitArmed = false;
@@ -197,7 +199,8 @@ function switchMode(next) {
   document.getElementById('source-keyboard-help').hidden = next !== 'source';
   presentStatus(status.textContent);
   document.getElementById('format-tools').hidden = next === 'read';
-  document.querySelectorAll('[data-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === next)));
+  modePicker.value = next;
+  insertMenu.open = false;
   if (next === 'edit') setRich(markdown);
   if (next === 'source') updateSourceValue(source,markdown);
   if (next === 'read') renderPreview().catch(showError);
@@ -260,7 +263,7 @@ window.tlSetReadOnly = enabled => {
   flushRichChanges();
   readOnly=enabled;
   source.readOnly=enabled;
-  document.querySelectorAll('[data-mode]').forEach(button=>{button.disabled=enabled && button.dataset.mode!=='read';});
+  modePicker.disabled = enabled;
   switchMode(enabled ? 'read' : 'edit');
 };
 window.tlFind = text => {
@@ -335,7 +338,16 @@ source.addEventListener('keydown', event => {
   sourceTabExitArmed=false;
   if (!navigate) { event.preventDefault(); insertMarkdown('    '); }
 });
-document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => switchMode(button.dataset.mode)));
+modePicker.addEventListener('change', () => switchMode(modePicker.value));
+document.addEventListener('click', event => {
+  if (!insertMenu.contains(event.target) || event.target.closest('button')) insertMenu.open = false;
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && insertMenu.open) {
+    insertMenu.open = false;
+    insertMenu.querySelector('summary').focus();
+  }
+});
 const commands = {bold: toggleStrongCommand, italic: toggleEmphasisCommand, heading: wrapInHeadingCommand, list: wrapInBulletListCommand};
 const sourceFormats = {bold:['**','**'], italic:['*','*'], heading:['## ',''], list:['- ','']};
 document.querySelectorAll('[data-command]').forEach(button => {

@@ -56,13 +56,18 @@ struct TokenLibraryApp: App {
             TokenLibraryRoot()
         }
         .defaultSize(width: 1100, height: 720)
-        Settings {
-            Form {
-                Text("TokenLibrary · 固定账号 · 无注册")
-                Text("备份窗口 03:00 暂停云端写入，本地仍可编辑")
-            }
-            .padding()
-            .frame(width: 360)
+        .commands { LibrarySettingsCommands() }
+    }
+}
+
+private struct LibrarySettingsCommands: Commands {
+    @FocusedBinding(\.librarySettings) private var isPresented
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("设置…") { isPresented = true }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(isPresented != false)
         }
     }
 }

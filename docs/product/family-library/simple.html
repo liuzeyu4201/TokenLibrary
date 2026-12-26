@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>家庭图书馆 · 精简导航预览</title>
+<link rel="stylesheet" href="library.css">
+<style>
+  :root { --muted:#62695f }
+  .hero { width:100%; text-align:left; justify-content:flex-start; padding-block:26px }
+  .feature { width:clamp(105px,10vw,152px) }
+  .resume { min-width:0 }
+  .resume .primary { display:inline-flex; align-items:center; gap:16px }
+  .bigtitle { font-size:clamp(26px,2.6vw,39px) }
+  .who button,.row,.crumbs,.choice { display:flex;align-items:center;gap:12px;min-height:48px }
+  .who button,.row,.choice { width:100%;justify-content:flex-start;text-align:left }
+  .who button,.choice { padding:0 13px;border-radius:9px }
+  .choice:hover,.who button:hover,.row:hover { background:#2156490c }
+  .choice svg:last-child:not(:first-child),.row>svg:last-child { margin-left:auto }
+  .row,.choice { overflow-wrap:anywhere }
+  .row { border-bottom:1px solid var(--hair);padding:15px 8px;color:var(--pine) }
+  .row b { color:var(--ink);font-weight:560 }
+  .row small { display:block;margin-top:5px }
+  .row .cover { width:46px }
+  .entry { display:flex;align-items:center;border-bottom:1px solid var(--hair) }
+  .entry .row { border:0 }
+  .entry .round { width:44px;height:44px }
+  .crumbs { color:var(--pine);margin-bottom:16px;overflow-x:auto;white-space:nowrap;gap:5px }
+  .crumbs button { padding:0 6px;height:44px }
+  .crumbs :last-child { color:var(--ink);font-weight:600 }
+  .tile { position:relative;min-width:0 }
+  .tile .book { width:100% }
+  .tile small { padding-right:32px }
+  .tile .round { position:absolute;bottom:-12px;right:-7px;width:44px;height:44px }
+  .book .cover { width:100% }
+  .section-head button { font:inherit;color:inherit;min-height:44px;padding:0;gap:10px }
+  .section-head button svg { color:var(--pine) }
+  .section-head { margin:22px 0 16px }
+  .outline { border-top:1px solid var(--hair);padding-top:10px;margin-top:10px }
+  .toolbar,.reader-foot { max-width:900px;width:100%;margin:auto }
+  .reader-foot button { min-width:48px }
+  .reading-body article { font-size:clamp(18px,1.5vw,22px) }
+  .reader .toolbar button { min-width:44px;min-height:44px }
+  .reader-foot { color:var(--pine) }
+  .danger { color:#a33b2c }
+  .hint { overflow-wrap:anywhere }
+  @media(max-width:670px) {
+    .hero { padding:22px 5% 27px }
+    .feature { width:31% }
+    .start { margin-top:13px;min-height:39px }
+    .section-head { margin:14px 0 9px }
+    .cards { row-gap:25px }
+    #header .round,.search,.add { width:44px;height:44px }
+    #header .add { background:radial-gradient(circle,var(--pine) 60%,transparent 62%) }
+    .row { min-height:63px }
+  }
+</style>
+<aside id="sidebar"></aside>
+<main><header id="header"></header><div id="content"></div></main>
+<nav id="tabs" aria-label="主导航"></nav>
+<dialog id="reader" class="reader" aria-label="阅读示例"></dialog>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<script src="art.js"></script>
+<script src="books.js"></script>
+<script src="simple.js"></script>
+</html>

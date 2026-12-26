@@ -45,240 +45,8 @@ struct CatalogWorkspaceSearchResult: Sendable {
     }
 }
 
-/// Shared catalog UI. The host owns navigation, sync scheduling and the document snapshot.
-struct CatalogWorkspaceView: View {
-    let documents: [LibraryDocument]
-    let store: DocumentStore
-    let parentID: String
-    var onChange: () -> Void
-    var onOpen: (LibraryDocument) -> Void
-    var onOpenSource: ((LibraryDocument, Int?, String?) -> Void)? = nil
-    var currentDeviceID: String? = nil
-
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Namespace private var sections
-    @State private var section: CatalogSection = .all
-    @State private var query = ""
-    @State private var filters = CatalogViewFilters()
-    @State private var sort: CatalogSort = .title
-    @State private var filtersPresented = false
-    @State private var topicID: String?
-    @State private var searchResult: CatalogWorkspaceSearchResult?
-    @State private var inspected: LibraryDocument?
-    @State private var newTopic = false
-    @State private var topicName = ""
-    @State private var deletingTopic: LibraryDocument?
-    @State private var errorMessage: String?
-
-    private var availableTags: [String] {
-        Array(Set(documents.filter { $0.state == "active" && $0.kind != .folder }.flatMap { $0.catalog.tags })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-    private var hasSelection: Bool { filters.count > 0 || sort != .title }
-
-    private func content(_ response: CatalogWorkspaceSearchResult?) -> some View {
-        let currentResults = response?.documents ?? []
-        return VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(CatalogSection.allCases, id: \.self) { item in
-                        Button {
-                            section = item; topicID = nil
-                            if item == .topics { filters = CatalogViewFilters(); sort = .title }
-                            if [.inbox, .reading, .archived].contains(item) { filters.archive = .all }
-                            if item == .reading { filters.readingStatus = nil }
-                        } label: {
-                            Label(item.title, ink: item.symbol)
-                                .font(.subheadline)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background {
-                                    if section == item {
-                                        Capsule().fill(LibraryPalette.selected)
-                                            .matchedGeometryEffect(id: "section", in: sections)
-                                    } else {
-                                        Capsule().fill(Color.secondary.opacity(0.07))
-                                    }
-                                }
-                        }
-                        .buttonStyle(ShelfButtonStyle())
-                        .accessibilityAddTraits(section == item ? .isSelected : [])
-                    }
-                }
-                .padding()
-                .animation(reduced ? nil : LibraryMotion.turn, value: section)
-            }
-            if let topicID, let topic = documents.first(where: { $0.id == topicID }) {
-                HStack {
-                    Label(topic.catalogTitle, ink: "square.stack.3d.up")
-                    Spacer()
-                    Button("查看全部") { self.topicID = nil }
-                }.padding(.horizontal).padding(.bottom, 8).printEntrance()
-            }
-            if hasSelection {
-                HStack(alignment: .top, spacing: 12) {
-                    Text((filters.summary.isEmpty ? "" : filters.summary + " · ") + "按" + sort.title + "排序")
-                        .font(.caption).foregroundStyle(LibraryPalette.muted).frame(maxWidth: .infinity, alignment: .leading)
-                    Button("清除筛选") { filters = CatalogViewFilters(); sort = .title }
-                        .font(.caption)
-                }.padding(.horizontal).padding(.bottom, 8)
-            }
-            if response == nil {
-                ProgressView("正在查找资料…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if currentResults.isEmpty {
-                ContentUnavailableView {
-                    Label(filters.count > 0 ? "没有符合条件的资料" : (query.isEmpty ? (topicID == nil ? "这里还没有资料" : "这个专题还没有资料") : "没有找到匹配资料"), ink: section.symbol)
-                } description: {
-                    Text(emptyDescription)
-                    if !query.isEmpty, let coverage = response?.coverage { Text(coverage.summary) }
-                } actions: {
-                    if filters.count > 0 { Button("清除筛选") { filters = CatalogViewFilters() } }
-                    if section == .topics { Button("新建专题") { newTopic = true } }
-                    else if !query.isEmpty { Button("清除搜索") { query = "" } }
-                }
-            } else {
-                List {
-                    Section {
-                        ForEach(currentResults, id: \.id) { doc in catalogRow(doc) }
-                    } header: {
-                        Text("\(currentResults.count) 项资料")
-                    } footer: {
-                        if !query.isEmpty {
-                            Text((response?.coverage?.summary ?? "本机全文覆盖统计暂不可用。") + "归档资料仍可检索。")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    var body: some View {
-        let request = CatalogWorkspaceSearchRequest(workspacePath: store.root.path, documents: documents,
-                                                   query: filters.query(section: section, text: query, topicID: topicID), sort: sort)
-        let response = searchResult?.request == request ? searchResult : nil
-        return content(response)
-        .navigationTitle("整理")
-        .searchable(text: $query, prompt: "标题、作者、正文、摘录")
-        .toolbar {
-            Button { filtersPresented = true } label: {
-                Label(filters.count == 0 ? "筛选与排序" : "筛选（\(filters.count)）", ink: "line.3.horizontal.decrease.circle")
-            }.accessibilityValue("\(filters.count) 项条件，按\(sort.title)排序")
-            Button { newTopic = true } label: { Label("新建专题", ink: "folder.badge.plus") }
-        }
-        .sheet(isPresented: $filtersPresented) {
-            CatalogFilterSheet(initial: filters, initialSort: sort, section: section, tags: availableTags) { updated, sorting in
-                filters = updated; sort = sorting; filtersPresented = false
-            }
-            .id(store.root.path)
-        }
-        .alert("新建专题", isPresented: $newTopic) {
-            TextField("例如：分布式系统", text: $topicName)
-            Button("取消", role: .cancel) { topicName = "" }
-            Button("创建") {
-                perform {
-                    let created = try store.createCatalogTopic(name: topicName, parentID: parentID)
-                    topicName = ""; section = .all; topicID = created.id; filters = CatalogViewFilters()
-                }
-            }
-        } message: { Text("专题收集相关书籍、论文与笔记，加入专题不会复制或移动文件。") }
-        .sheet(isPresented: Binding(get: { inspected != nil }, set: { if !$0 { inspected = nil } })) {
-            if let item = inspected {
-            NavigationStack {
-                CatalogInspectorView(document: item, documents: documents, store: store, onChange: onChange, onOpen: {
-                    inspected = nil
-                    onOpen($0)
-                }, onOpenSource: { source, page, hash in
-                    inspected = nil
-                    if let onOpenSource { onOpenSource(source, page, hash) }
-                    else { onOpen(source) }
-                }, currentDeviceID: currentDeviceID)
-                .id(store.root.path + "/" + item.id)
-            }
-            .frame(minWidth: 340, minHeight: 520)
-            }
-        }
-        .confirmationDialog("删除专题？", isPresented: Binding(get: { deletingTopic != nil }, set: { if !$0 { deletingTopic = nil } }), titleVisibility: .visible) {
-            Button("删除专题，保留资料", role: .destructive) {
-                guard let topic = deletingTopic else { return }
-                perform { try store.trash(id: topic.id) }
-                deletingTopic = nil
-            }
-            Button("取消", role: .cancel) { deletingTopic = nil }
-        } message: {
-            Text("专题进入回收站，成员资料与引用保留。旧版本中放在专题文件夹里的文件会移到上一级，不会被删除。")
-        }
-        .alert("未能完成操作", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button("知道了", role: .cancel) { errorMessage = nil }
-        } message: { Text(errorMessage ?? "") }
-        .onChange(of: store.root) { _, _ in
-            inspected = nil; deletingTopic = nil; newTopic = false; topicName = ""; filtersPresented = false
-            filters = CatalogViewFilters(); sort = .title
-            section = .all; topicID = nil; query = ""; searchResult = nil
-        }
-        .task(id: request) {
-            if !request.query.text.isEmpty {
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            }
-            guard let result = await CatalogWorkspaceSearchResult.load(request, store: store), !Task.isCancelled else { return }
-            searchResult = result
-            if let message = result.errorMessage { errorMessage = message }
-        }
-    }
-
-    private func catalogRow(_ doc: LibraryDocument) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                if doc.isCatalogTopic { topicID = doc.id; section = .all }
-                else { onOpen(doc) }
-            } label: { CatalogDocumentRow(document: doc) }
-            .buttonStyle(.plain)
-            Spacer(minLength: 4)
-            Button { inspected = doc } label: { InkGlyph(name: "info.circle").frame(width: 18, height: 18) }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("\(doc.catalogTitle) 的资料详情")
-            Menu { catalogActions(doc) } label: {
-                Label("更多", ink: "ellipsis.circle")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("\(doc.catalogTitle) 的更多操作")
-            .accessibilityIdentifier("catalog-actions-\(doc.id)")
-        }
-        .contextMenu { catalogActions(doc) }
-    }
-
-    @ViewBuilder
-    private func catalogActions(_ doc: LibraryDocument) -> some View {
-        Button("资料详情") { inspected = doc }
-        if doc.catalog.inbox { Button("整理完成") { perform { _ = try store.markCatalogOrganized(id: doc.id) } } }
-        Button(doc.catalog.archived ? "恢复整理" : "归档") {
-            perform { _ = try store.setCatalogArchived(id: doc.id, archived: !doc.catalog.archived) }
-        }
-        if let topicID {
-            Button("移出此专题") { perform { _ = try store.setCatalogTopic(id: doc.id, topicID: topicID, included: false) } }
-        }
-        if doc.isCatalogTopic {
-            Button("删除专题", role: .destructive) { deletingTopic = doc }
-        }
-    }
-
-    private var emptyDescription: String {
-        if filters.count > 0 { return "尝试减少筛选条件，或清除筛选后查看全部资料。" }
-        if !query.isEmpty { return "尝试标题、作者或摘录中的词语；未下载的文件不参与正文搜索。" }
-        if topicID != nil { return "打开资料详情，在“整理”中勾选此专题；加入专题不会复制或移动原件。" }
-        switch section {
-        case .inbox: return "新导入的资料在这里整理。阅读不需要等到信息填写完成。"
-        case .topics: return "为研究问题创建专题。同一资料可以加入多个专题。"
-        case .archived: return "归档资料长期保留，可以搜索、阅读和恢复整理。"
-        case .reading: return "在资料详情中设为“在读”，即可从这里继续阅读。"
-        default: return "导入 PDF 或创建笔记后，在资料详情中选择书籍、论文或笔记。"
-        }
-    }
-
-    private func perform(_ action: () throws -> Void) {
-        do { try action(); onChange() }
-        catch { errorMessage = error.localizedDescription }
-    }
-}
-
-private struct CatalogViewFilters: Equatable {
+struct CatalogViewFilters: Equatable {
+    var section: CatalogSection = .all
     var author = ""
     var tag = ""
     var yearFrom = ""
@@ -286,9 +54,6 @@ private struct CatalogViewFilters: Equatable {
     var readingStatus: CatalogReadingStatus?
     var archive: CatalogArchiveFilter = .all
     var availability: CatalogAvailabilityFilter = .all
-    var count: Int {
-        [!author.isEmpty, !tag.isEmpty, !yearFrom.isEmpty || !yearTo.isEmpty, readingStatus != nil, archive != .all, availability != .all].filter { $0 }.count
-    }
     var summary: String {
         var parts: [String] = []
         if !author.isEmpty { parts.append("作者：" + author) }
@@ -316,16 +81,15 @@ private struct CatalogViewFilters: Equatable {
     }
 }
 
-private struct CatalogFilterSheet: View {
-    let section: CatalogSection
+struct CatalogFilterSheet: View {
     let tags: [String]
     let apply: (CatalogViewFilters, CatalogSort) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var draft: CatalogViewFilters
     @State private var sorting: CatalogSort
     @State private var validation: String?
-    init(initial: CatalogViewFilters, initialSort: CatalogSort, section: CatalogSection, tags: [String], apply: @escaping (CatalogViewFilters, CatalogSort) -> Void) {
-        self.section = section; self.tags = tags; self.apply = apply
+    init(initial: CatalogViewFilters, initialSort: CatalogSort, tags: [String], apply: @escaping (CatalogViewFilters, CatalogSort) -> Void) {
+        self.tags = tags; self.apply = apply
         _draft = State(initialValue: initial); _sorting = State(initialValue: initialSort)
     }
     private var tagSuggestions: [String] {
@@ -334,48 +98,45 @@ private struct CatalogFilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if section != .topics {
-                    Section("书目信息") {
-                        TextField("作者或机构名称", text: $draft.author)
-                        TextField("起始年份（可留空）", text: $draft.yearFrom)
-                        TextField("结束年份（可留空）", text: $draft.yearTo)
-                        TextField("标签完整名称", text: $draft.tag)
-                        if !draft.tag.isEmpty { Button("清除标签条件") { draft.tag = "" } }
-                        if !tagSuggestions.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: true) {
-                                HStack {
-                                    ForEach(tagSuggestions, id: \.self) { tag in
-                                        Button(tag) { draft.tag = tag }.buttonStyle(.bordered)
-                                            .accessibilityLabel("筛选标签：" + tag)
-                                    }
-                                }.padding(.vertical, 4)
-                            }
-                        }
-                        Text("作者按名称匹配；标签按完整名称匹配。输入文字可查找标签建议。未填写年份的资料不会出现在年份筛选结果中。")
-                            .font(.caption).foregroundStyle(LibraryPalette.muted)
+                Section("书目信息") {
+                    Picker("类型", selection: $draft.section) {
+                        ForEach([CatalogSection.all, .books, .papers, .notes], id: \.self) { Text($0.title).tag($0) }
                     }
-                    Section("阅读与保存") {
-                        if section != .reading {
-                            Picker("阅读状态", selection: $draft.readingStatus) {
-                                Text("不限").tag(Optional<CatalogReadingStatus>.none)
-                                ForEach(CatalogReadingStatus.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-                            }
+                    TextField("作者或机构名称", text: $draft.author)
+                    TextField("起始年份（可留空）", text: $draft.yearFrom)
+                    TextField("结束年份（可留空）", text: $draft.yearTo)
+                    TextField("标签完整名称", text: $draft.tag)
+                    if !draft.tag.isEmpty { Button("清除标签条件") { draft.tag = "" } }
+                    if !tagSuggestions.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            HStack {
+                                ForEach(tagSuggestions, id: \.self) { tag in
+                                    Button(tag) { draft.tag = tag }.buttonStyle(.bordered)
+                                        .accessibilityLabel("筛选标签：" + tag)
+                                }
+                            }.padding(.vertical, 4)
                         }
-                        if ![.reading, .inbox, .archived].contains(section) {
-                            Picker("归档状态", selection: $draft.archive) {
-                                ForEach(CatalogArchiveFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-                            }
-                        }
-                        Picker("本机原件", selection: $draft.availability) {
-                            ForEach(CatalogAvailabilityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        Text("原件已下载与有可搜索文字不同；扫描 PDF 也可以在本机阅读。")
-                            .font(.caption).foregroundStyle(LibraryPalette.muted)
                     }
+                    Text("标签按完整名称匹配。按年份筛选时会略过出版年份为空的资料。")
+                        .font(.caption).foregroundStyle(LibraryPalette.muted)
+                }
+                Section("阅读与保存") {
+                    Picker("阅读状态", selection: $draft.readingStatus) {
+                        Text("不限").tag(Optional<CatalogReadingStatus>.none)
+                        ForEach(CatalogReadingStatus.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }
+                    Picker("归档状态", selection: $draft.archive) {
+                        ForEach(CatalogArchiveFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Picker("本机原件", selection: $draft.availability) {
+                        ForEach(CatalogAvailabilityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Text("扫描版 PDF 下载后可以离线阅读。")
+                        .font(.caption).foregroundStyle(LibraryPalette.muted)
                 }
                 Section("排序") {
                     Picker("顺序", selection: $sorting) {
-                        ForEach(section == .topics ? [.title] : CatalogSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(CatalogSort.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                 }
                 if let validation { Section { Text(validation).foregroundStyle(.red).accessibilityLabel(validation) } }
@@ -392,32 +153,7 @@ private struct CatalogFilterSheet: View {
                     }
                 }
             }
-        }.frame(minWidth: 340, minHeight: 520)
-    }
-}
-
-private struct CatalogDocumentRow: View {
-    let document: LibraryDocument
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            InkGlyph(name: document.catalog.category.symbol).frame(width: 28, height: 28)
-                .frame(width: 32).padding(.top, 3)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(document.catalogTitle).font(.headline).multilineTextAlignment(.leading)
-                if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(LibraryPalette.muted).lineLimit(2) }
-                HStack(spacing: 8) {
-                    if document.catalog.archived { Label("归档", ink: "archivebox") }
-                    else if document.catalog.inbox { Label("待整理", ink: "tray") }
-                    if document.kind != .folder { Text(document.catalog.readingStatus.title) }
-                    Text(document.status.rawValue)
-                }.font(.caption2).foregroundStyle(LibraryPalette.muted)
-            }
-        }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-    }
-    private var subtitle: String {
-        let m = document.catalog
-        return [m.authors.joined(separator: "、"), m.year.map(String.init) ?? "", m.publication]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+        }.frame(minWidth: 320, idealWidth: 480, minHeight: 440, idealHeight: 560)
     }
 }
 
@@ -473,7 +209,7 @@ enum CatalogDocumentSelection {
         return candidates.filter { candidate in terms.allSatisfy { candidate.searchText.localizedStandardContains($0) } }
     }
 
-    private static func folderPath(for document: LibraryDocument, byID: [String: LibraryDocument], virtualRoots: Set<String>) -> String {
+    static func folderPath(for document: LibraryDocument, byID: [String: LibraryDocument], virtualRoots: Set<String>) -> String {
         var cursor = document.parentId
         var names: [String] = []
         var visited: Set<String> = [document.id]
@@ -731,6 +467,29 @@ struct CatalogRelatedEntry: Identifiable {
     }
 }
 
+enum ShelfReadingChoice: String, CaseIterable {
+    case unread = "未读", wanted = "想读", reading = "在读", finished = "已读", reference = "仅作参考"
+
+    init(_ metadata: CatalogMetadata) {
+        switch metadata.readingStatus {
+        case .toRead: self = metadata.wantToRead == true ? .wanted : .unread
+        case .reading: self = .reading
+        case .finished: self = .finished
+        case .reference: self = .reference
+        }
+    }
+
+    func apply(to metadata: inout CatalogMetadata) {
+        metadata.wantToRead = self == .wanted ? true : nil
+        metadata.readingStatus = switch self {
+        case .unread, .wanted: .toRead
+        case .reading: .reading
+        case .finished: .finished
+        case .reference: .reference
+        }
+    }
+}
+
 struct CatalogInspectorView: View {
     let document: LibraryDocument
     let documents: [LibraryDocument]
@@ -758,6 +517,12 @@ struct CatalogInspectorView: View {
     @State private var notice = ""
     @State private var sourceStates: [String: CatalogSourceState] = [:]
     @State private var revisionPicker = false
+    @State private var rename = false
+    @State private var filename = ""
+    @State private var recommendation = ""
+    @State private var editingRecommendation = false
+    @State private var deletingTopic = false
+    @State private var folderPath = ""
 
     private var doc: LibraryDocument { current ?? document }
     private var inventory: LegacyLibraryInventory? { try? store.legacyLibraryInventory() }
@@ -770,28 +535,30 @@ struct CatalogInspectorView: View {
 
     var body: some View {
         Form {
-            if doc.catalog.inbox && doc.state == "active" && !doc.catalog.archived {
-                Section {
-                    Button("整理完成，移出收件箱") { perform { _ = try store.markCatalogOrganized(id: doc.id) } }
-                        .buttonStyle(InkButtonStyle())
-                        .accessibilityLabel("整理完成，移出收件箱")
-                    Text("点这里即可离开收件箱。标题、作者和专题可以稍后补，阅读不受影响。")
-                        .font(.caption).foregroundStyle(LibraryPalette.muted)
-                }
-            }
             if doc.catalog.archived {
                 Section {
                     Label("已归档 · 原件和关联仍保留", ink: "archivebox")
                     Button("恢复整理") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: false) } }
                 }
             }
-            metadataSection
-            organizationSection
+            overview
+            if doc.kind == .md && !doc.catalog.excerpts.isEmpty { excerptSources }
+            DisclosureGroup(doc.kind == .folder ? "编辑专题" : "编辑信息") {
+                metadataSection
+            }
+            DisclosureGroup(doc.kind == .folder ? "管理专题" : "整理与归档") {
+                organizationSection
+            }
             if doc.kind != .folder {
-                readingSection
-                excerptComposer
-                referencesSection
-                sourceSection
+                if doc.kind == .pdf {
+                    DisclosureGroup("各设备阅读位置") { readingSection }
+                }
+                DisclosureGroup("手动摘录") { excerptComposer }
+                DisclosureGroup("引用与关联") {
+                    if doc.kind != .md { excerptSources }
+                    referencesSection
+                }
+                DisclosureGroup("原件与保存状态") { sourceSection }
             }
             if !notice.isEmpty {
                 Section {
@@ -804,18 +571,47 @@ struct CatalogInspectorView: View {
         .fileImporter(isPresented: $revisionPicker, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { result in
             replacePDFOriginal(result)
         }
-        .navigationTitle("资料详情")
+        .navigationTitle(doc.kind == .pdf ? "图书详情" : doc.kind == .md ? "笔记详情" : "专题详情")
+        .task(id: doc.parentId) {
+            let map = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            folderPath = CatalogDocumentSelection.folderPath(for: doc, byID: map,
+                virtualRoots: CatalogLibraryScope(documents: documents, inventory: inventory).virtualRoots)
+        }
+        .alert("重命名文件", isPresented: $rename) {
+            TextField("文件名", text: $filename)
+            Button("取消", role: .cancel) {}
+            Button("确定") { perform { _ = try store.renameDocument(id: doc.id, to: filename) } }
+        } message: { Text("保留已填写的显示标题。") }
+        .alert("推荐语", isPresented: $editingRecommendation) {
+            TextField("写一句推荐语", text: $recommendation)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                let text = recommendation.trimmingCharacters(in: .whitespacesAndNewlines)
+                perform {
+                    _ = try store.updateCatalog(id: doc.id) {
+                        $0.recommendation = text.isEmpty ? nil : text
+                        $0.recommendedAt = text.isEmpty ? nil : Date()
+                    }
+                }
+            }
+        } message: { Text("随书保存，使用同一书库的设备可见。清空后保存即可撤下。") }
+        .confirmationDialog("删除专题？", isPresented: $deletingTopic, titleVisibility: .visible) {
+            Button("删除专题，保留资料", role: .destructive) {
+                do { try store.trash(id: doc.id); onChange(); dismiss() }
+                catch { errorMessage = error.localizedDescription }
+            }
+        } message: { Text("专题进入回收站。原有文件会保留，旧专题目录中的文件会移到上一级。") }
         .interactiveDismissDisabled(hasUnsavedInputs)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("完成") { requestLeave(.done) }.buttonStyle(InkButtonStyle())
             }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存资料信息") { saveDraft() }
+            if hasDraftChanges { ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { saveDraft() }
                     .buttonStyle(InkButtonStyle(prominent: true))
                     .disabled(doc.catalog.archived || !hasDraftChanges || doc.state != "active")
                     .accessibilityLabel("保存资料信息")
-            }
+            } }
         }
         .confirmationDialog("有尚未保存的输入", isPresented: $confirmLeave, titleVisibility: .visible) {
             if !hasUnsubmittedExcerpt { Button("保存并继续") { resolveLeave(.save) } }
@@ -823,7 +619,7 @@ struct CatalogInspectorView: View {
             Button("继续编辑", role: .cancel) { resolveLeave(.cancel) }
         } message: {
             if hasUnsubmittedExcerpt {
-                Text("摘录或评论还未加入笔记。请继续编辑并点击“创建阅读笔记”或“加入所选笔记”保存；书目信息可用“保存资料信息”保存。放弃会丢弃未保存的书目、摘录和评论，已保存内容仍保留。")
+                Text("请先将摘录或评论加入笔记。点“放弃”会丢弃未保存的书目、摘录和评论。")
             } else {
                 Text("标题、作者、年份等书目信息尚未保存。放弃会丢弃这些表单修改，已保存的摘录和整理操作会保留。")
             }
@@ -863,6 +659,32 @@ struct CatalogInspectorView: View {
         } message: { Text("将放弃当前表单中尚未保存的修改，重新显示本机最新信息。已保存的资料不会被更改。") }
     }
 
+    private var overview: some View {
+        let item = ShelfItem(doc)
+        return Section {
+            HStack(spacing: 16) {
+                if doc.kind == .pdf { Jacket(item: item).frame(width: 80) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.title).font(.title2.bold()).textSelection(.enabled)
+                    if doc.kind != .folder {
+                        Text(item.byline).foregroundStyle(LibraryPalette.muted)
+                        Label(folderPath, systemImage: "folder").font(.callout)
+                        if let position = item.position { Text(position.summary).font(.callout) }
+                    }
+                }
+            }
+            if !doc.catalog.abstract.isEmpty { Text(doc.catalog.abstract).textSelection(.enabled) }
+            if doc.kind == .pdf || [.book, .paper].contains(doc.catalog.category) {
+                Picker("阅读状态", selection: Binding(get: { ShelfReadingChoice(doc.catalog) }, set: { choice in
+                    perform { _ = try store.updateCatalog(id: doc.id) { choice.apply(to: &$0) } }
+                })) {
+                    ForEach(ShelfReadingChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.disabled(doc.catalog.archived)
+            }
+            if let text = doc.catalog.recommendation { Text(text).foregroundStyle(LibraryPalette.pine) }
+        }
+    }
+
     private var metadataSection: some View {
         Section {
             inspectorTextField("显示标题（留空使用文件名）", text: $form.metadata.title)
@@ -876,27 +698,50 @@ struct CatalogInspectorView: View {
                 inspectorTextField("出版年份", text: $form.year)
                 inspectorTextField("出版社 / 期刊 / 会议", text: $form.metadata.publication)
                 inspectorTextField("ISBN", text: $form.metadata.isbn)
-                inspectorTextField("DOI", text: $form.metadata.doi)
+                if form.metadata.category == .paper || !form.metadata.doi.isEmpty {
+                    inspectorTextField("DOI", text: $form.metadata.doi)
+                } else {
+                    DisclosureGroup("其他标识") { inspectorTextField("DOI", text: $form.metadata.doi) }
+                }
                 inspectorTextField("来源网址", text: $form.metadata.sourceURL)
                 inspectorTextField("标签（用逗号分隔）", text: $form.tags)
                 inspectorTextField("摘要或简介", text: $form.metadata.abstract, lines: 3...8)
             } else {
                 inspectorTextField("专题说明", text: $form.metadata.abstract, lines: 3...8)
             }
-            Button("保存资料信息") { saveDraft() }.disabled(doc.catalog.archived || !hasDraftChanges || doc.state != "active")
+
             if hasDraftChanges {
                 Text("资料信息尚未保存；请点“完成”选择保存或放弃后离开。").font(.caption).foregroundStyle(LibraryPalette.muted)
                 Button("重新载入最新信息") { confirmReload = true }
             }
-        } header: { Text("资料信息") } footer: {
-            Text("资料标题与原文件名分开保存。作者、年份等信息可以稍后补充。")
-        }
+        }.disabled(doc.catalog.archived)
     }
 
     private var organizationSection: some View {
-        Section("整理") {
+        Section {
+            if doc.catalog.inbox && !doc.catalog.archived {
+                Button("移出待整理") { perform { _ = try store.markCatalogOrganized(id: doc.id) } }
+            }
             if doc.kind != .folder {
-                if topics.isEmpty { Text("尚无专题，可在资料库中新建。 ").foregroundStyle(LibraryPalette.muted) }
+                Button {
+                    filename = FileNames.editingBase(doc.name, kind: doc.kind); rename = true
+                } label: { Label("重命名文件 · " + doc.name, systemImage: "pencil").lineLimit(2) }
+                Picker("颜色", selection: Binding(get: { doc.catalog.shelfColor }, set: { hex in
+                    perform { _ = try store.setShelfColor(id: doc.id, hex: hex) }
+                })) {
+                    ForEach(ShelfSwatch.all, id: \.hex) { Text($0.title).tag(CatalogMetadata.normalizedShelfColor($0.hex)) }
+                }
+                if doc.kind == .pdf || doc.catalog.recommendation != nil || [.book, .paper].contains(doc.catalog.category) {
+                    Button(doc.catalog.recommendation == nil ? "写推荐语…" : "编辑推荐语…") {
+                        recommendation = doc.catalog.recommendation ?? ""
+                        editingRecommendation = true
+                    }.disabled(doc.catalog.archived)
+                }
+            } else {
+                Button("删除专题…", role: .destructive) { deletingTopic = true }.disabled(hasUnsavedInputs)
+            }
+            if doc.kind != .folder {
+                if topics.isEmpty { Text("可在书架筛选菜单中新建专题。").foregroundStyle(LibraryPalette.muted) }
                 ForEach(topics, id: \.id) { topic in
                     Toggle(topic.catalogTitle + (topic.catalog.archived ? "（已归档）" : ""), isOn: Binding(get: { doc.catalog.topicIDs.contains(topic.id) }, set: { included in
                         perform { _ = try store.setCatalogTopic(id: doc.id, topicID: topic.id, included: included) }
@@ -912,7 +757,7 @@ struct CatalogInspectorView: View {
             } else {
                 Text("专题成员通过“加入专题”关联，移出专题不会删除原件。 ").font(.caption).foregroundStyle(LibraryPalette.muted)
             }
-            if !doc.catalog.archived { Button("归档") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: true) } } }
+            if !doc.catalog.archived { Button("归档") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: true) } }.disabled(hasUnsavedInputs) }
             if doc.kind == .pdf && doc.state == "active" && !doc.catalog.archived {
                 Button("更换 PDF 原件") { revisionPicker = true }
                     .buttonStyle(InkButtonStyle())
@@ -947,13 +792,7 @@ struct CatalogInspectorView: View {
     }
 
     private var readingSection: some View {
-        Section("阅读") {
-            inspectorField("阅读状态") {
-                Picker("阅读状态", selection: Binding(get: { doc.catalog.readingStatus }, set: { status in
-                    perform { _ = try store.updateCatalog(id: doc.id) { $0.readingStatus = status } }
-                })) { ForEach(CatalogReadingStatus.allCases, id: \.self) { Text($0.title).tag($0) } }
-                    .labelsHidden().accessibilityLabel("阅读状态")
-            }
+        Section {
             if !doc.catalog.readingPositions.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(doc.catalog.readingPositions) { position in
@@ -985,11 +824,11 @@ struct CatalogInspectorView: View {
                 .disabled((quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                           || (!targetNoteID.isEmpty && !notes.contains { $0.id == targetNoteID }))
         } header: { Text("摘录与思考") } footer: {
-            Text("保留原文、自己的评论和来源页码。输入摘录或评论后，请加入笔记保存；也可点“完成”选择放弃未保存输入。原件变更后会提示位置待核对。")
+            Text("加入笔记后会保留原文、评论和来源页码。原件变更后会提示核对位置。")
         }
     }
 
-    @ViewBuilder private var referencesSection: some View {
+    private var excerptSources: some View {
         Section("来源摘录") {
             if doc.catalog.excerpts.isEmpty { Text("这份资料还没有引用摘录。 ").foregroundStyle(LibraryPalette.muted) }
             ForEach(doc.catalog.excerpts) { excerpt in
@@ -1001,6 +840,9 @@ struct CatalogInspectorView: View {
                 }.padding(.vertical, 5)
             }
         }
+    }
+
+    @ViewBuilder private var referencesSection: some View {
         Section("引用此资料的笔记") {
             let backlinks = documents.filter { $0.state == "active" && ($0.catalog.sourceIDs.contains(doc.id) || $0.catalog.excerpts.contains { $0.sourceID == doc.id }) }
             if backlinks.isEmpty { Text("加入阅读笔记后，引用会出现在这里。 ").foregroundStyle(LibraryPalette.muted) }

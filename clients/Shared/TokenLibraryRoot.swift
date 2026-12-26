@@ -188,7 +188,7 @@ final class AppModel: ObservableObject {
     @Published var selectedPage: Int?
     @Published private(set) var pdfNavigationRequest: PDFReadingNavigation?
     @Published var lastSyncAt: Date?
-    @Published var catalogPresented = false
+    @Published var importedID: String?
     let appearanceStore:AppearanceStore
     var client: SyncClient?
     @Published var appearance: AppearanceStyle
@@ -328,7 +328,6 @@ final class AppModel: ObservableObject {
         }
     }
     func openDocument(_ document: LibraryDocument) {
-        catalogPresented = false
         selectedPage = nil;pdfNavigationRequest=nil
         if libraryInventory?.rootID(for:document.parentId) != nil { currentFolder=document.parentId }
         folderName=documents.first(where:{$0.id == currentFolder})?.name ?? rootTitle(currentFolder)
@@ -784,7 +783,7 @@ final class AppModel: ObservableObject {
 
     private func stopSync() {
         syncTask?.cancel();syncTask=nil;syncRunID=nil;syncRequested=false;syncing=false
-        catalogPresented=false;renameTarget=nil;moveTarget=nil;sourceReturnContext=nil
+        importedID=nil;renameTarget=nil;moveTarget=nil;sourceReturnContext=nil
     }
 
     func documentNeedsLocalFile(_ document: LibraryDocument) -> Bool {
@@ -914,19 +913,19 @@ final class AppModel: ObservableObject {
         return FileNames.availableName(name,kind:kind,takenKeys:names)
     }
 
-    private func canCreateInCurrentFolder()->Bool {
-        if isLocalWorkspace,libraryInventory?.rootIDs.contains(currentFolder) == true { return true }
+    private func canCreate(in parent: String)->Bool {
+        if isLocalWorkspace,libraryInventory?.rootIDs.contains(parent) == true { return true }
         let expectedRoot=isLocalWorkspace ? DemoLibrary.rootId : (session?.rootId ?? preferences.string(forKey:"connection.rootId"))
-        if currentFolder == expectedRoot { return true }
-        if let folder=documents.first(where:{$0.id == currentFolder}),folder.kind == .folder,folder.state == "active",folder.catalog.category != .topic,
-           (isLocalWorkspace ? libraryInventory?.rootID(for:currentFolder) : LibraryHierarchy.rootID(for:currentFolder,documents:documents,localRootID:expectedRoot ?? DemoLibrary.rootId)) != nil { return true }
+        if parent == expectedRoot { return true }
+        if let folder=documents.first(where:{$0.id == parent}),folder.kind == .folder,folder.state == "active",folder.catalog.category != .topic,
+           (isLocalWorkspace ? libraryInventory?.rootID(for:parent) : LibraryHierarchy.rootID(for:parent,documents:documents,localRootID:expectedRoot ?? DemoLibrary.rootId)) != nil { return true }
         reportLocal("新建资料",message:"当前位置不可用于新建资料，请返回资料库根目录或选择一个普通文件夹。")
         return false
     }
 
-    func newNote() {
-        guard canCreateInCurrentFolder() else { return }
-        let parent = currentFolder
+    func newNote(in destination: String? = nil) {
+        let parent = destination ?? currentFolder
+        guard canCreate(in: parent) else { return }
         let doc = LibraryDocument(
             id: UUID().uuidString.lowercased(), kind: .md, parentId: parent, name: uniqueName("未命名.md", parent: parent),
             markdown: "# 新笔记\n\n", pdfPath: nil, revision: 0, localGeneration: 0,
@@ -944,15 +943,16 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func newFolder(named proposed: String? = nil) -> String? {
-        guard canCreateInCurrentFolder() else { return nil }
-        let name = proposed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? uniqueName("新文件夹", parent: currentFolder, kind: .folder)
+    func newFolder(named proposed: String? = nil, in destination: String? = nil) -> String? {
+        let parent = destination ?? currentFolder
+        guard canCreate(in: parent) else { return nil }
+        let name = proposed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? uniqueName("新文件夹", parent: parent, kind: .folder)
         guard FileNames.isValidStoredName(name) else {
             reportLocal("新建文件夹", error: StructureEditError.invalidName)
             return nil
         }
         let doc = LibraryDocument(
-            id: UUID().uuidString.lowercased(), kind: .folder, parentId: currentFolder, name: name,
+            id: UUID().uuidString.lowercased(), kind: .folder, parentId: parent, name: name,
             markdown: "", pdfPath: nil, revision: 0, localGeneration: 0,
             state: "active", purgeAt: nil, status: .pending, annotationsJSON: "[]"
         )
@@ -963,21 +963,28 @@ final class AppModel: ObservableObject {
         return doc.id
     }
 
-    func importFile(url: URL) {
+    func importFile(url: URL, into destination: String? = nil, openAfterImport: Bool = true) {
+        importedID = nil
         dismissLocalOperationError(for:"导入")
-        do { try importCheckedFile(url: url) }
+        do {
+            let id = try importCheckedFile(url: url, into: destination ?? currentFolder)
+            if let id {
+                if openAfterImport { selectedId = id } else { importedID = id }
+            }
+        }
         catch { reportLocal("导入", error: error) }
     }
 
-    private func importCheckedFile(url: URL) throws {
-        guard canCreateInCurrentFolder() else { return }
+    private func importCheckedFile(url: URL, into parent: String) throws -> String? {
+        guard canCreate(in: parent) else { return nil }
         let ext = url.pathExtension.lowercased()
         guard ["md", "markdown", "pdf"].contains(ext) else {
             reportLocal("导入",message:"暂时支持导入 .md、.markdown 和 PDF 文件。")
-            return
+            return nil
         }
+        let unfiled = savedRoots.contains(parent)
         if ext != "pdf" {
-            let result=try store.importMarkdownFile(url:url,parentID:currentFolder)
+            let result=try store.importMarkdownFile(url:url,parentID:parent, inbox:unfiled)
             importNotice=result.warnings.isEmpty ? nil : result.warnings.joined(separator:"\n\n")
             reload()
             // The shelf omits note bodies. Keep the one we just imported available
@@ -985,30 +992,29 @@ final class AppModel: ObservableObject {
             if let index = documents.firstIndex(where: { $0.id == result.document.id }) {
                 documents[index].markdown = result.document.markdown
             }
-            selectedId = result.document.id
             requestSync()
-            return
+            return result.document.id
         }
-        let name = uniqueName(url.lastPathComponent, parent: currentFolder,kind:.pdf)
+        let name = uniqueName(url.lastPathComponent, parent: parent,kind:.pdf)
         guard validName(name) else { throw CocoaError(.fileReadInvalidFileName) }
         let data = try PDFImportValidation.read(url: url)
-        var metadata=CatalogMetadata(category:ext == "pdf" ? .unclassified : .note)
-        metadata.inbox=true;metadata.originalFilename=url.lastPathComponent
+        var metadata=CatalogMetadata(category: .unclassified)
+        metadata.inbox=unfiled;metadata.originalFilename=url.lastPathComponent
         metadata.importedAt=Date()
         do {
             let asset=try store.importAttachment(data:data,fileName:name,mime:"application/pdf")
             metadata.originalFileHash = asset.sha256
             let dest=try store.resolveAttachment(path:asset.path)
             let doc = LibraryDocument(
-                id: UUID().uuidString.lowercased(), kind: .pdf, parentId: currentFolder, name: name,
+                id: UUID().uuidString.lowercased(), kind: .pdf, parentId: parent, name: name,
                 markdown: "", pdfPath: dest.path, revision: 0, localGeneration: 0,
                 state: "active", purgeAt: nil, status: .pending, annotationsJSON: "[]",metadataJSON:try metadata.json(),pdfBlobId:asset.blobId
             )
             _ = try store.createDocument(doc, deferPDFText: true)
-            selectedId = doc.id
+            reload()
+            requestSync()
+            return doc.id
         }
-        reload()
-        requestSync()
     }
 
     func beginRename(_ doc: LibraryDocument) {
@@ -1500,6 +1506,7 @@ struct LibraryImportPickerState {
         let mode: Mode
         let store: DocumentStore
         let parentID: String
+        let destination: String
         func isCurrent(store: DocumentStore, parentID: String) -> Bool {
             self.store === store && self.parentID == parentID
         }
@@ -1512,9 +1519,9 @@ struct LibraryImportPickerState {
     private(set) var request: Request?
     var isPresented = false
 
-    mutating func present(_ mode: Mode, store: DocumentStore, parentID: String) {
+    mutating func present(_ mode: Mode, store: DocumentStore, parentID: String, destination: String? = nil) {
         guard request == nil else { return }
-        request = Request(mode: mode, store: store, parentID: parentID)
+        request = Request(mode: mode, store: store, parentID: parentID, destination: destination ?? parentID)
         isPresented = true
     }
     mutating func complete(_ result: Result<[URL], Error>, requestID: UUID?, store: DocumentStore, parentID: String) -> Completion? {
@@ -1540,15 +1547,24 @@ struct LibraryImportPickerState {
     mutating func reset() { isPresented = false; request = nil }
 }
 
-struct LibraryView: View {
-    private enum UtilitySheet: String, Identifiable {
-        case trash, conflicts, settings
-        var id: String { rawValue }
+#if os(macOS)
+private struct LibrarySettingsKey: FocusedValueKey {
+    typealias Value = Binding<Bool>
+}
+
+extension FocusedValues {
+    var librarySettings: Binding<Bool>? {
+        get { self[LibrarySettingsKey.self] }
+        set { self[LibrarySettingsKey.self] = newValue }
     }
+}
+#endif
+
+struct LibraryView: View {
     @ObservedObject var model: AppModel
     @Environment(\.horizontalSizeClass) private var shelfWidth
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var utilitySheet: UtilitySheet?
+    @State private var settingsPresented = false
     @State private var trashTarget: LibraryDocument?
     @State private var importPicker = LibraryImportPickerState()
     @State private var markdownFolder:URL?
@@ -1572,24 +1588,13 @@ struct LibraryView: View {
         NavigationStack {
           ZStack {
             let document = openDocument
-            FamilyShelf(model: model, active: document == nil, add: {
-                Button("导入 PDF 或 Markdown") { beginImport(.files) }
-                Button("导入带附件的笔记") { beginImport(.markdownFolder) }
-                Divider()
-                Button("新建笔记") { model.newNote() }
-            }, tools: {
-                Button("整理藏书与书架") { model.catalogPresented = true }
-                Button("回收站") { utilitySheet = .trash }
-                Button("冲突与恢复草稿") { utilitySheet = .conflicts }
-                Button("设置") { utilitySheet = .settings }
-                Divider()
-                if model.session == nil { Button("登录并同步") { model.showConnection() } }
-                if model.isLocalWorkspace {
-                    if model.session != nil { Button("打开已同步的资料库") { model.showConnectedLibrary() } }
-                } else {
-                    Button("只看这台设备") { model.showLocalLibrary() }
+            FamilyShelf(model: model, active: document == nil, add: { parent in
+                Menu("导入文件") {
+                    Button("PDF 或 Markdown") { beginImport(.files, into: parent) }
+                    Button("带附件的笔记") { beginImport(.markdownFolder, into: parent) }
                 }
-            }, actions: docMenu)
+                Button("新建笔记") { model.newNote(in: parent) }
+            }, settings: { settingsPresented = true }, actions: docMenu)
             .id(ObjectIdentifier(model.store))
             .animation(reduced ? nil : LibraryMotion.glide) { shelf in
                 shelf.scaleEffect(document == nil || reduced ? 1 : 0.966)
@@ -1603,7 +1608,6 @@ struct LibraryView: View {
           #if os(iOS)
           .toolbar(openDocument == nil ? .hidden : .visible, for: .navigationBar)
           #endif
-          .overlay(alignment: .top) { SyncRibbon(active: model.syncing && !model.isLocalWorkspace) }
           .background(LibraryPalette.paper)
         }
         if libraryNoticeVisible {
@@ -1653,30 +1657,18 @@ struct LibraryView: View {
             importPicker.reset(); finishFolderImport()
         }
         .onDisappear { importPicker.reset(); finishFolderImport() }
-        .sheet(item: $utilitySheet) { destination in
+        #if os(macOS)
+        .focusedSceneValue(\.librarySettings, openDocument == nil ? $settingsPresented : nil)
+        #endif
+        .sheet(isPresented: $settingsPresented) {
             NavigationStack {
-                Group {
-                    switch destination {
-                    case .trash: TrashView(model: model)
-                    case .conflicts: ConflictResolutionView(model: model)
-                    case .settings: SettingsView(model: model)
+                SettingsView(model: model)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { settingsPresented = false }.keyboardShortcut(.cancelAction)
+                        }
                     }
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { utilitySheet = nil }
-                            .keyboardShortcut(.cancelAction)
-                    }
-                }
-            }
-            .frame(minWidth: 320, idealWidth: 640, minHeight: 400, idealHeight: 600)
-        }
-        .sheet(isPresented: $model.catalogPresented) {
-            NavigationStack {
-                CatalogWorkspaceView(documents: model.documents, store: model.store, parentID: model.rootFor(model.currentFolder),
-                                     onChange: model.catalogChanged, onOpen: model.openDocument, onOpenSource: model.openSource, currentDeviceID: model.deviceId)
-                .toolbar { Button("完成") { model.catalogPresented = false } }
-            }.frame(minWidth: 320, minHeight: 500)
+            }.frame(minWidth: 320, idealWidth: 540, minHeight: 400, idealHeight: 560)
         }
         .sheet(isPresented:Binding(get:{markdownFolder != nil},set:{if !$0 { finishFolderImport() }})) {
             NavigationStack {
@@ -1685,8 +1677,8 @@ struct LibraryView: View {
                         .font(.callout).foregroundStyle(LibraryPalette.muted)
                     ForEach(folderCandidates,id:\.self) { file in
                         Button {
-                            if folderImportRequest?.isCurrent(store:model.store,parentID:model.currentFolder) == true {
-                                model.importFile(url:file)
+                            if let folderImportRequest, folderImportRequest.isCurrent(store:model.store,parentID:model.currentFolder) {
+                                model.importFile(url:file, into:folderImportRequest.destination, openAfterImport:false)
                             }
                             finishFolderImport()
                         } label: {
@@ -1776,7 +1768,7 @@ struct LibraryView: View {
                     if shelfWidth == .compact {
                         InkGlyph(name: "chevron.left").frame(width: 18, height: 18)
                     } else {
-                        Label("书架", systemImage: "chevron.left")
+                        Label("返回", systemImage: "chevron.left")
                     }
                 }
                 .accessibilityLabel("返回资料库")
@@ -1784,9 +1776,9 @@ struct LibraryView: View {
         }
     }
 
-    private func beginImport(_ mode: LibraryImportPickerState.Mode) {
+    private func beginImport(_ mode: LibraryImportPickerState.Mode, into parent: String) {
         guard markdownFolder == nil else { return }
-        importPicker.present(mode, store: model.store, parentID: model.currentFolder)
+        importPicker.present(mode, store: model.store, parentID: model.currentFolder, destination: parent)
     }
 
     private func completeImport(_ result: Result<[URL], Error>, requestID: UUID?) {
@@ -1795,7 +1787,7 @@ struct LibraryView: View {
         case .success(.file(let url)):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            model.importFile(url: url)
+            model.importFile(url: url, into: completion.request.destination, openAfterImport: false)
         case .success(.markdownFolder(let folder)):
             let scoped = folder.startAccessingSecurityScopedResource()
             do {
@@ -1824,14 +1816,14 @@ struct LibraryView: View {
 
     @ViewBuilder
     func docMenu(_ doc: LibraryDocument) -> some View {
-        Button("重命名") { model.beginRename(doc) }
-        Menu("颜色") {
+        if doc.kind != .pdf { Button("重命名") { model.beginRename(doc) } }
+        if doc.kind == .folder { Menu("颜色") {
             ForEach(ShelfSwatch.all, id: \.hex) { swatch in
                 Button(doc.catalog.shelfColor == CatalogMetadata.normalizedShelfColor(swatch.hex) ? "✓ \(swatch.title)" : swatch.title) {
                     model.setShelfColor(doc, swatch.hex)
                 }
             }
-        }
+        } }
         Button("移动到…") { model.moveTarget=doc }
         if doc.kind == .md { Button("导出 Markdown 与附件") { model.prepareExport(doc) } }
         if doc.kind == .pdf { Button("导出含批注 PDF") { model.prepareExport(doc) } }
@@ -1839,7 +1831,7 @@ struct LibraryView: View {
     }
 }
 
-private struct ShelfSwatch {
+struct ShelfSwatch {
     let hex: String
     let title: String
     static let all: [ShelfSwatch] = [
@@ -1876,32 +1868,6 @@ private struct ReadingEntrance: ViewModifier {
             .opacity(ready || reduced ? 1 : 0)
             .animation(reduced ? nil : LibraryMotion.glide, value: ready)
             .onAppear { ready = true }
-    }
-}
-
-private struct SyncRibbon: View {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    var active: Bool
-    var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reduced)) { context in
-                let cycle = 1.2
-                let travel = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
-                Capsule()
-                    .fill(LinearGradient(colors: [LibraryPalette.pine.opacity(0.1), LibraryPalette.pine,
-                                                   LibraryPalette.pine.opacity(0.2)],
-                                         startPoint: .leading, endPoint: .trailing))
-                    .frame(width: reduced ? width : max(56, width * 0.22), height: 2)
-                    .offset(x: reduced ? 0 : -width * 0.22 + travel * (width * 1.22))
-                    .opacity(active ? 0.9 : 0)
-            }
-        }
-        .frame(height: 2)
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(!active)
-        .accessibilityLabel("正在同步")
     }
 }
 
@@ -2005,8 +1971,8 @@ struct EditorScreen: View {
                         Button { editorHandle.flush { if $0 { model.returnToReadingNote() } } } label: { Label("返回笔记", ink: "arrow.uturn.backward") }
                             .help(note.catalogTitle)
                     }
-                    Button("资料详情") { inspecting = true }
                     Menu {
+                        Button("笔记详情") { inspecting = true }
                         #if canImport(UIKit)
                         Button("便签与语音编辑") { editorHandle.flush { if $0 { stickyPresented=true } } }
                             .disabled(doc.catalog.archived)
@@ -2060,6 +2026,7 @@ struct PDFReaderView: View {
     @State private var showFind = false
     @State private var focusedReading = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasSelection = false
     @State private var commentPresented = false
     @State private var commentDraft = ""
     @State private var hint = ""
@@ -2115,7 +2082,11 @@ struct PDFReaderView: View {
                     .sheet(isPresented:$annotationsPresented) { annotationsSheet }
                     .sheet(isPresented:$inspectorPresented) { inspectorSheet(document) }
                     .sheet(isPresented:$excerptPresented) { excerptSheet }
-                    .task(id:sourceIdentity) { await loadPDF() }
+                    .task(id:sourceIdentity) { hasSelection = false; await loadPDF() }
+                    .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged)) { event in
+                        guard let view = event.object as? PDFView, view === handle.view else { return }
+                        hasSelection = !(view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    }
                     .onChange(of:document.annotationsJSON) { _,_ in
                         if sourceIsCurrent,let pdfDoc { PDFExport.replaceManaged(in:pdfDoc,annotations:annotations,currentPDFBlobId:document.pdfBlobId) }
                     }
@@ -2200,13 +2171,6 @@ struct PDFReaderView: View {
         HStack(spacing: 4) {
             pageControls
             Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    PDFModePicker(handle: handle)
-                    Divider().frame(height: 18)
-                }.fixedSize()
-                Color.clear.frame(width: 0, height: 0)
-            }
             PDFZoomTools(handle: handle)
             Spacer(minLength: 0)
             ReaderIconButton(icon: "magnifyingglass", title: "在 PDF 中查找", selected: showFind) {
@@ -2315,18 +2279,19 @@ struct PDFReaderView: View {
             if let note=model.sourceReturnNote {
                 Button(action: model.returnToReadingNote) { Label("返回笔记", ink: "arrow.uturn.backward") }.help(note.catalogTitle)
             }
-            Button("高亮",action:addHighlight)
-            Menu("批注与摘录") {
+            if hasSelection && selectedPagesHaveOriginalText {
+                Button("高亮", action: addHighlight)
+                Button("摘录", action: beginExcerpt).accessibilityLabel("摘录到笔记")
+            }
+            Menu {
                 Button("文字备注") { commentDraft="";commentPresented=true }
                 Button("管理批注") { annotationDocument=document;annotationsPresented=true }
-                Button("摘录到笔记",action:beginExcerpt)
-            }
+            } label: { Label("批注", systemImage: "text.bubble") }
             Menu {
                 #if os(iOS)
                 Button(focusedReading ? "退出专注阅读" : "专注阅读") { setFocus(!focusedReading) }
                 #endif
-                Button("资料详情") { inspectorPresented=true }
-                Button("重命名") { model.beginRename(document) }
+                Button("图书详情") { inspectorPresented=true }
                 Button("导出含批注 PDF") { model.prepareExport(document) }
             } label: { InkGlyph(name: "ellipsis.circle").frame(width: 22, height: 22) }
         }
@@ -2520,7 +2485,7 @@ struct PDFReaderView: View {
         do {
             let note:LibraryDocument
             if targetNoteID.isEmpty {
-                note=try store.createCatalogNote(sourceID:documentId,quote:excerptQuote,comment:excerptComment,pageIndex:excerptPage,fileHash:excerptFileHash,parentID:model.rootFor(model.currentFolder),noteID:excerptOperationID)
+                note=try store.createCatalogNote(sourceID:documentId,quote:excerptQuote,comment:excerptComment,pageIndex:excerptPage,fileHash:excerptFileHash,parentID:model.rootFor(document?.parentId ?? model.currentFolder),noteID:excerptOperationID)
             } else {
                 note=try store.appendCatalogExcerpt(noteID:targetNoteID,sourceID:documentId,quote:excerptQuote,comment:excerptComment,pageIndex:excerptPage,fileHash:excerptFileHash,excerptID:excerptOperationID)
             }
@@ -2665,20 +2630,32 @@ enum AppRelease {
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 22) {
+                settingsGroup("资料库") {
+                    NavigationLink { TrashView(model: model) } label: { Label("回收站", systemImage: "trash") }
+                    NavigationLink { ConflictResolutionView(model: model) } label: { Label("冲突与恢复草稿", systemImage: "arrow.triangle.branch") }
+                    if model.session != nil {
+                        if model.isLocalWorkspace {
+                            Button("打开已同步的资料库") { dismiss(); model.showConnectedLibrary() }
+                        } else {
+                            Button("只看这台设备") { dismiss(); model.showLocalLibrary() }
+                        }
+                    }
+                }
                 settingsGroup("账号") {
                     Text(model.username).font(.body.weight(.semibold)).foregroundStyle(LibraryPalette.ink)
                     Text("两端共用这一个账号，不提供注册。").font(.callout).foregroundStyle(LibraryPalette.muted)
                     if model.session != nil {
                         Button("退出登录") { model.logout() }.buttonStyle(InkButtonStyle())
                     } else {
-                        Button("登录并同步") { model.showConnection() }.buttonStyle(InkButtonStyle(prominent: true))
+                        Button("登录并同步") { dismiss(); model.showConnection() }.buttonStyle(InkButtonStyle(prominent: true))
                     }
                 }
                 if !model.isLocalWorkspace && model.session != nil {
-                    settingsGroup("文件存储") {
+                    DisclosureGroup("文件存储") {
                         Text(model.usesOnDemandMedia ? "按需下载" : "完整同步").font(.body.weight(.semibold))
                         Text(model.usesOnDemandMedia
                              ? "原件保存在服务器。打开或手动下载后可离线阅读。全文检索覆盖本机已索引的内容。"
@@ -2686,7 +2663,7 @@ struct SettingsView: View {
                             .font(.callout).foregroundStyle(LibraryPalette.muted)
                         Text("本机同步副本不计入服务器备份。").font(.callout).foregroundStyle(LibraryPalette.muted)
                     }
-                    settingsGroup("这台设备上的资料") {
+                    DisclosureGroup("这台设备上的资料") {
                         Text("复制到已同步的资料库，这台设备上的原件保留。再复制一次会多一份。")
                             .font(.callout).foregroundStyle(LibraryPalette.muted)
                         Button("复制到已同步的资料库") { model.copyLocalDocumentsToConnectedLibrary() }
@@ -2706,14 +2683,14 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                 }
-                settingsGroup("版本") {
+                DisclosureGroup("版本") {
                     Text(AppRelease.display).font(.body.monospacedDigit()).foregroundStyle(LibraryPalette.ink)
                 }
-                settingsGroup("连接与提交") {
+                DisclosureGroup("连接与提交") {
                     Text(model.server.isEmpty ? "尚未配置服务器" : model.server)
                         .font(.body).foregroundStyle(LibraryPalette.ink).textSelection(.enabled)
                     Text("待提交 \(model.pendingCount) 项").foregroundStyle(LibraryPalette.muted)
-                    Text("资料先保存到本机；联网时自动同步。维护或连接失败时可继续编辑。")
+                    Text("资料先保存到本机，联网时自动同步。维护或连接失败时可继续编辑。")
                         .font(.callout).foregroundStyle(LibraryPalette.muted)
                     if model.session != nil {
                         Button(model.syncing ? "正在同步…" : "现在同步一次") { model.requestSync() }

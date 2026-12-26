@@ -1,15 +1,15 @@
 # TokenLibrary 文档中心
 
-更新于 2026-12-23。这里按读者和类别指向权威文档，不复制正文。
+更新于 2026-12-25。这里按读者和类别指向权威文档，不复制正文。
 
-Mac 和 iPhone 客户端已经接入[家庭图书馆书架](product/family-library/README.md)。当前沿用原有账号和文件存储。可在浏览器打开[交互原型](product/family-library/index.html)，预览后续的成员切换与共享体验。
+Mac 和 iPhone 的[家庭图书馆](product/family-library/README.md)保留「书架」「文件夹」「笔记」三个入口。可[试用精简版](product/family-library/simple.html)或查看[功能取舍与验收](product/family-library/ui-review.md)。
 
 ## 按读者
 
 | 你要… | 打开 |
 | --- | --- |
 | 了解原件、同步和副本 | [三端存储模型](architecture/storage.md)、[配置多目标备份](operations/backup-restore.md#多目标备份) |
-| 设计家庭电子书馆 | [已选定的视觉规范](product/family-library/README.md#视觉规范)、[交互原型](product/family-library/index.html)、[数据与同步设计](product/family-library/architecture.md) |
+| 设计家庭电子书馆 | [已选定的视觉规范](product/family-library/README.md#视觉规范)、[精简版原型](product/family-library/simple.html)、[数据与同步设计](product/family-library/architecture.md) |
 | 理解个人图书馆怎么用 | [产品设计](product/personal-library-archive.md) |
 | 看当前证据和未关闭项 | [开发与验收状态](testing/development-status.md) |
 | 看实施顺序和退出标准 | [实施路线](plans/roadmap.md) |

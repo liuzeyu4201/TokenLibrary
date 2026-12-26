@@ -18,6 +18,36 @@ final class PDFImportModelTests: XCTestCase {
         try test(model, directory)
     }
 
+    func testFolderImportDoesNotRequireSecondFilingOrOpenTheBook() throws {
+        try withModel { model, directory in
+            let root = model.currentFolder
+            let category = try XCTUnwrap(model.newFolder(named: "文学"))
+            let author = try XCTUnwrap(model.newFolder(named: "作者", in: category))
+            XCTAssertTrue(model.visitDirectory(author))
+            XCTAssertEqual(ShelfTab.books.destination(in: model), root)
+            XCTAssertEqual(ShelfTab.notes.destination(in: model), root)
+            XCTAssertEqual(ShelfTab.folders.destination(in: model), author)
+            let url = directory.appendingPathComponent("书.pdf")
+            try PDFExport.makeSamplePDF(text: "Sample").write(to: url)
+            model.importFile(url: url, into: author, openAfterImport: false)
+            let id = try XCTUnwrap(model.importedID)
+            let index = ShelfIndex(model.documents, roots: model.savedRoots)
+            XCTAssertNil(model.selectedId)
+            XCTAssertEqual(index.books.map(\.id), [id])
+            XCTAssertEqual(index.tree.branches[author]?.files, [id])
+            XCTAssertTrue(index.inbox.isEmpty)
+            XCTAssertEqual(DirectoryListing(index: index, location: root, sort: .name, filter: .pdf, query: "书", local: false,
+                                             hits: [], unresolved: []).matches.map(\.id), [id])
+            let note = directory.appendingPathComponent("笔记.md")
+            try Data("测试".utf8).write(to: note)
+            model.importFile(url: note, into: author)
+            XCTAssertEqual(model.selected?.catalog.inbox, false)
+            model.newNote(in: ShelfTab.notes.destination(in: model))
+            XCTAssertEqual(model.selected?.parentId, root)
+            XCTAssertEqual(model.currentFolder, author)
+        }
+    }
+
     func testRejectedPDFsPreserveSelectionDocumentsQueueAndMediaWithDistinctMessages() throws {
         try withModel { model, directory in
             model.newNote()

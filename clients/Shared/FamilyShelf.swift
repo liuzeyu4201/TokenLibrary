@@ -42,7 +42,24 @@ struct ShelfIndex: Sendable {
     var wanted: [ShelfItem] = []
     var finished: [ShelfItem] = []
     var downloaded: [ShelfItem] = []
-    var recommended: [ShelfItem] = []
+    var archived: [ShelfItem] = []
+    var inbox: [ShelfItem] = []
+    var resume: ShelfItem? { reading.first { $0.document.kind == .pdf && $0.position != nil } }
+
+    func results(for filter: ShelfFilter) -> [ShelfItem] {
+        switch filter {
+        case .all: books
+        case .reading: reading
+        case .wanted: wanted
+        case .finished: finished
+        case .downloaded: downloaded
+        case .archived: archived
+        case .inbox: inbox
+        case .topic(let id):
+            items.values.filter { !$0.metadata.archived && $0.document.kind != .folder && $0.metadata.topicIDs.contains(id) }
+                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
 
     init(_ documents: [LibraryDocument] = [], roots: [String] = ["root"]) {
         for doc in documents where doc.state == "active" && !doc.parentId.isEmpty {
@@ -50,23 +67,27 @@ struct ShelfIndex: Sendable {
             let item = ShelfItem(doc)
             items[item.id] = item
             let m = item.metadata
-            if m.archived { continue }
+            if m.archived {
+                if doc.kind != .folder || doc.isCatalogTopic { archived.append(item) }
+                continue
+            }
             if doc.kind == .folder {
                 if m.category == .topic { topics.append(item) }
                 continue
             }
             if doc.kind == .md { notes.append(item) }
-            if doc.kind == .pdf || m.category == .book || m.category == .paper { books.append(item) }
+            if m.inbox { inbox.append(item) }
+            guard doc.kind == .pdf || m.category == .book || m.category == .paper else { continue }
+            books.append(item)
             if item.available { downloaded.append(item) }
             if m.readingStatus == .reading { reading.append(item) }
             if m.readingStatus == .finished { finished.append(item) }
             if m.readingStatus == .toRead && m.wantToRead == true { wanted.append(item) }
-            if let note = m.recommendation, !note.isEmpty { recommended.append(item) }
         }
         tree = FolderIndex(documents, roots: roots, metadata: items)
         books.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
         reading.sort { ($0.position?.updatedAt ?? .distantPast) > ($1.position?.updatedAt ?? .distantPast) }
-        recommended.sort { ($0.metadata.recommendedAt ?? .distantPast) > ($1.metadata.recommendedAt ?? .distantPast) }
+        topics.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 }
 
@@ -153,41 +174,60 @@ struct Jacket: View {
     }
 }
 
-private enum Destination: Hashable {
-    case home, books, recommendations, reading, wanted, finished, notes, downloaded, folders, profile, topic(String)
+enum ShelfFilter: Hashable {
+    case all, reading, wanted, finished, downloaded, archived, inbox, topic(String)
 
-    var label: (String, String) {
+    func title(in index: ShelfIndex) -> String {
         switch self {
-        case .home: ("首页", "house")
-        case .books: ("全部藏书", "books.vertical")
-        case .recommendations: ("家人推荐", "person.2")
-        case .reading: ("在读", "book")
-        case .wanted: ("想读", "bookmark")
-        case .finished: ("已读", "checkmark.circle")
-        case .notes: ("我的摘记", "square.and.pencil")
-        case .downloaded: ("已下载", "arrow.down.to.line")
-        case .folders: ("文件夹", "folder")
-        case .profile: ("我的", "person")
-        case .topic: ("家庭书架", "book.closed")
+        case .all: "全部藏书"
+        case .reading: "在读"
+        case .wanted: "想读"
+        case .finished: "已读"
+        case .downloaded: "已下载"
+        case .archived: "归档"
+        case .inbox: "待整理"
+        case .topic(let id): index.items[id]?.title ?? "专题"
         }
     }
 }
 
-struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
+enum ShelfTab: CaseIterable {
+    case books, folders, notes
+
+    var label: (String, String) {
+        switch self {
+        case .books: ("书架", "books.vertical")
+        case .folders: ("文件夹", "folder")
+        case .notes: ("笔记", "square.and.pencil")
+        }
+    }
+    @MainActor func destination(in model: AppModel) -> String {
+        self == .folders ? model.currentFolder : model.rootFor(model.currentFolder)
+    }
+}
+
+struct FamilyShelf<Add: View, Actions: View>: View {
     @ObservedObject var model: AppModel
     let active: Bool
-    @ViewBuilder var add: () -> Add
-    @ViewBuilder var tools: () -> Tools
+    @ViewBuilder var add: (String) -> Add
+    let settings: () -> Void
     @ViewBuilder var actions: (LibraryDocument) -> Actions
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Namespace private var selection
     @State private var index = ShelfIndex()
     @State private var revision: Int?
-    @State private var route: Destination = .home
+    @State private var route: ShelfTab = .books
+    @State private var filter: ShelfFilter = .all
+    @State private var topicName = ""
+    @State private var newTopic = false
+    @State private var choosingFolder = false
+    @State private var destinationQuery = ""
+    @State private var advanced = false
+    @State private var custom: CatalogViewFilters?
+    @State private var sort = CatalogSort.title
+    @State private var filtered: [ShelfItem]?
     @State private var listMode = false
     @State private var details: ShelfItem?
-    @State private var writing: ShelfItem?
-    @State private var draft = ""
     @State private var searching = false
     @FocusState private var focused: Bool
     @State private var downloads: Set<String> = []
@@ -195,38 +235,13 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
     @State private var creatingFolder = false
     @State private var folderDraft = ""
 
-    private var name: String {
-        model.isLocalWorkspace || model.username.isEmpty ? "读者" : model.username
-    }
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
-        case 5..<12: "早上好，\(name)"
-        case 12..<18: "下午好，\(name)"
-        default: "晚上好，\(name)"
-        }
-    }
+    private var parent: String { route.destination(in: model) }
+    private var destinationPath: String { index.tree.breadcrumb(parent, rootName: model.rootTitle) }
     private var hasQuery: Bool { !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var title: String {
         if hasQuery { return "搜索结果" }
-        switch route {
-        case .home: return greeting
-        case .folders: return model.isAtRoot ? "文件夹" : index.tree.folders[model.currentFolder]?.name ?? model.folderName
-        case .topic(let id): return index.items[id]?.title ?? "家庭书架"
-        default: return route.label.0
-        }
-    }
-    private var results: [ShelfItem] {
-        switch route {
-        case .books: return index.books
-        case .reading: return index.reading
-        case .wanted: return index.wanted
-        case .finished: return index.finished
-        case .notes: return index.notes
-        case .downloaded: return index.downloaded
-        case .recommendations: return index.recommended
-        case .topic(let id): return (index.books + index.notes.filter { $0.metadata.category == .note }).filter { $0.metadata.topicIDs.contains(id) }
-        default: return []
-        }
+        if route == .folders && !model.isAtRoot { return index.tree.folders[model.currentFolder]?.name ?? model.folderName }
+        return route.label.0
     }
 
     private var sectionID: String {
@@ -249,7 +264,7 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
                                           width: width - 2 * inset, inset: inset,
                                           fromFolder: route == .folders, locatedID: $locatedID,
                                           open: { open($0) }, visit: visit, locate: locate,
-                                          create: beginFolder, actions: { bookMenu($0) })
+                                          actions: { bookMenu($0) })
                         } else {
                             ScrollView {
                                 content(small: small, width: width - 2 * inset)
@@ -264,6 +279,9 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
                         insertion: .opacity.combined(with: .offset(y: 14)),
                         removal: .opacity))
                     .animation(reduced ? LibraryMotion.fade : LibraryMotion.glide, value: sectionID)
+                    if let id = model.importedID, let item = index.items[id] {
+                        importReceipt(item)
+                    }
                     if small { tabBar }
                 }
                 .frame(width: width)
@@ -283,32 +301,79 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
             guard !Task.isCancelled, current == model.shelfRevision else { return }
             index = snapshot
             revision = current
+            if case .topic(let id) = filter, !snapshot.topics.contains(where: { $0.id == id }) { filter = .all }
         }
         .onChange(of: active) { if !active { focused = false } }
-        .onChange(of: model.currentFolder) {
-            if active && model.selectedId == nil && !hasQuery { route = .folders }
+        .sheet(isPresented: $choosingFolder) { destinationPicker }
+        .sheet(isPresented: $advanced) {
+            CatalogFilterSheet(initial: custom ?? CatalogViewFilters(), initialSort: sort,
+                               tags: Array(Set(index.items.values.flatMap { $0.metadata.tags })).sorted()) { next, order in
+                filtered = nil
+                filter = .all
+                custom = next
+                sort = order
+                advanced = false
+            }
         }
+        .alert("新建专题", isPresented: $newTopic) {
+            TextField("专题名称", text: $topicName)
+            Button("取消", role: .cancel) {}
+            Button("创建") {
+                do {
+                    let topic = try model.store.createCatalogTopic(name: topicName, parentID: model.rootFor(parent))
+                    model.catalogChanged()
+                    choose(.topic(topic.id))
+                } catch { model.reportLocal("创建专题", error: error) }
+            }.disabled(topicName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { Text("在详情里把书和笔记加入专题，文件位置保持不变。") }
         .alert("新建文件夹", isPresented: $creatingFolder) {
             TextField("文件夹名称", text: $folderDraft)
             Button("取消", role: .cancel) {}
-            Button("创建") { locatedID = model.newFolder(named: folderDraft) }
-                .disabled(!FileNames.isValidStoredName(folderDraft))
+            Button("创建") {
+                if let id = model.newFolder(named: folderDraft, in: parent) { visit(id) }
+            }.disabled(!FileNames.isValidStoredName(folderDraft))
         } message: {
-            Text("添加到「\(model.folderName)」")
+            Text("添加到「\(destinationPath)」")
         }
         .sheet(item: $details) { item in
-            if let current = index.items[item.id] { bookDetails(current) }
-            else { Text("该图书已移出书架").padding() }
-        }
-        .sheet(item: Binding(get: { details == nil ? writing : nil }, set: { writing = $0 })) { item in
-            recommendationEditor(item)
+            NavigationStack {
+                CatalogInspectorView(document: item.document, documents: model.documents, store: model.store,
+                                     onChange: model.catalogChanged, onOpen: model.openDocument,
+                                     onOpenSource: model.openSource, currentDeviceID: model.deviceId)
+            }.frame(minWidth: 320, idealWidth: 520, minHeight: 430, idealHeight: 610)
         }
     }
 
-    private func beginFolder() {
-        navigate(.folders)
-        folderDraft = ""
-        creatingFolder = true
+    private var destinationPicker: some View {
+        let root = model.rootFor(parent)
+        let options = index.tree.folders.values.filter {
+            index.tree.root(of: $0.id) == root && (destinationQuery.isEmpty ||
+                index.tree.breadcrumb($0.id, rootName: model.rootTitle).localizedStandardContains(destinationQuery))
+        }.sorted(by: LibraryDocument.folderFirst)
+        return NavigationStack {
+            List {
+                Button(model.rootTitle(root)) { choosingFolder = false; visit(root) }
+                ForEach(options, id: \.id) { folder in
+                    Button(index.tree.breadcrumb(folder.id, rootName: model.rootTitle)) {
+                        choosingFolder = false
+                        visit(folder.id)
+                    }
+                }
+            }
+            .searchable(text: $destinationQuery, prompt: "搜索文件夹")
+            .navigationTitle("前往目标文件夹")
+            .toolbar { Button("取消") { choosingFolder = false } }
+        }.frame(minWidth: 320, minHeight: 420)
+    }
+
+    private func importReceipt(_ item: ShelfItem) -> some View {
+        HStack {
+            Text("已导入 \(item.title)").lineLimit(1)
+            Spacer(minLength: 0)
+            Button("打开") { open(item) }
+            Button("查看位置") { locate(item) }
+            Button { model.importedID = nil } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("关闭提示")
+        }.font(.callout).foregroundStyle(LibraryPalette.pine).padding(12).background(LibraryPalette.panel)
     }
 
     private func visit(_ id: String) {
@@ -321,7 +386,8 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
         locatedID = item.id
     }
 
-    private func navigate(_ destination: Destination) {
+    private func navigate(_ destination: ShelfTab) {
+        model.importedID = nil
         locatedID = nil
         if !model.query.isEmpty { model.query = "" }
         focused = false
@@ -331,23 +397,20 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
 
     private func open(_ item: ShelfItem, resume: Bool = false) {
         focused = false
-        if item.document.kind == .folder {
+        let justImported = model.importedID == item.id
+        model.importedID = nil
+        if item.document.isCatalogTopic {
+            details = item
+        } else if item.document.kind == .folder {
             if model.openFolder(item.document) { navigate(.folders) }
-        } else if hasQuery {
+        } else if hasQuery && !justImported {
             model.selectLibraryRow(item.id)
         } else {
-            model.openDocument(item.document)
+            model.selectedId = item.id
             if resume, let position = item.position, let hash = position.fileHash {
                 model.requestPDFPage(position.pageIndex, document: item.document, verifiedHash: hash)
             }
         }
-    }
-
-
-    private var avatar: some View {
-        Text(String(name.prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(LibraryPalette.evergreen).frame(width: 35, height: 35)
-            .background(Color(red: 0.93, green: 0.83, blue: 0.68), in: Circle())
     }
 
     private var sidebar: some View {
@@ -359,66 +422,33 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8).padding(.vertical, 26)
             ScrollView {
                 VStack(spacing: 3) {
-                    row(.home)
-                    row(.books)
-                    row(.folders)
-                    row(.recommendations)
-                    personalSections
+                    ForEach(ShelfTab.allCases, id: \.self) { row($0) }
                 }
                 .animation(reduced ? nil : LibraryMotion.turn, value: route)
             }
             .scrollIndicators(.never)
             Divider()
-            Menu {
-                tools()
-            } label: {
+            Button(action: settings) {
                 HStack {
-                    avatar
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(name).font(.headline).lineLimit(1)
-                        Text(model.workspaceStatusTitle).font(.caption).foregroundStyle(LibraryPalette.muted)
-                    }
+                    Image(systemName: "gearshape")
+                    Text("设置")
                     Spacer()
-                    Image(systemName: "gearshape").font(.title3)
-                }.padding(.vertical, 16).padding(.horizontal, 6).contentShape(Rectangle())
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .accessibilityLabel("账户和设置").help(model.syncStatusLine)
+                    if model.isLocalWorkspace { Text("本机").font(.caption).foregroundStyle(LibraryPalette.muted) }
+                }.padding(13).contentShape(Rectangle())
+            }.help(model.syncStatusLine)
         }
         .padding(.horizontal, 16)
         .background(LibraryPalette.panel.ignoresSafeArea())
     }
 
-    @ViewBuilder private var personalSections: some View {
-        groupHeading("我的阅读")
-        row(.reading, index.reading.count)
-        row(.wanted, index.wanted.count)
-        row(.finished, index.finished.count)
-        row(.notes, index.notes.count)
-        row(.downloaded, index.downloaded.count)
-        groupHeading("家庭书架")
-        ForEach(index.topics) { topic in row(.topic(topic.id), item: topic) }
-        Button { model.catalogPresented = true } label: {
-            Label("整理书架", systemImage: "slider.horizontal.3")
-                .frame(maxWidth: .infinity, alignment: .leading).padding(13).contentShape(Rectangle())
-        }.foregroundStyle(LibraryPalette.muted)
-    }
-
-    private func groupHeading(_ text: String) -> some View {
-        Text(text).font(.caption.weight(.medium)).tracking(1.1).foregroundStyle(LibraryPalette.muted)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 14).padding(.top, 20).padding(.bottom, 7)
-    }
-
-    private func row(_ destination: Destination, _ count: Int? = nil, item: ShelfItem? = nil) -> some View {
+    private func row(_ destination: ShelfTab) -> some View {
         let selected = route == destination && !hasQuery
         return Button { navigate(destination) } label: {
             HStack(spacing: 10) {
                 Image(systemName: destination.label.1).frame(width: 20)
-                    .foregroundStyle(shelfTint(item?.metadata.shelfColor ?? "") ?? (selected ? LibraryPalette.pine : LibraryPalette.ink))
-                Text(item?.title ?? destination.label.0).lineLimit(1)
+                    .foregroundStyle(selected ? LibraryPalette.pine : LibraryPalette.ink)
+                Text(destination.label.0).lineLimit(1)
                 Spacer(minLength: 0)
-                if let count { Text("\(count)").font(.system(size: 13)).inkNumber(count).foregroundStyle(LibraryPalette.muted) }
             }
             .font(.system(size: 15, weight: selected ? .semibold : .regular))
             .padding(.horizontal, 13).frame(height: 43)
@@ -436,11 +466,7 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            tab(.home, "首页")
-            tab(.books, "藏书")
-            tab(.folders, "文件夹")
-            tab(.recommendations, "推荐")
-            tab(.profile, "我的")
+            ForEach(ShelfTab.allCases, id: \.self) { tab($0) }
         }
         .padding(.vertical, 8)
         .overlay(alignment: .top) { Divider() }
@@ -448,12 +474,12 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
         .background(LibraryPalette.paper.ignoresSafeArea())
     }
 
-    private func tab(_ destination: Destination, _ label: String) -> some View {
-        let selected = destination == route || (destination == .profile && ![.home, .books, .folders, .recommendations].contains(route))
+    private func tab(_ destination: ShelfTab) -> some View {
+        let selected = destination == route
         return Button { navigate(destination) } label: {
             VStack(spacing: 5) {
                 Image(systemName: destination.label.1).font(.system(size: 19, weight: selected ? .semibold : .regular))
-                Text(label).font(.caption2.weight(.medium))
+                Text(destination.label.0).font(.caption2.weight(.medium))
             }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
             .background {
                 if selected {
@@ -499,18 +525,19 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
 
     private func addButton(small: Bool) -> some View {
         Menu {
-            Text("添加到「\(model.folderName)」")
-            add()
-            Button("新建文件夹", action: beginFolder)
+            Button("添加到「\(destinationPath)」· 更改位置…") { destinationQuery = ""; choosingFolder = true }
+            Divider()
+            add(parent)
+            Button("新建文件夹") { folderDraft = ""; creatingFolder = true }
         } label: {
             HStack {
                 Image(systemName: "plus")
-                if !small { Text("添加图书") }
+                if !small { Text("添加") }
             }
             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-            .frame(width: small ? 36 : 116, height: small ? 36 : 40)
-            .background(LibraryPalette.evergreen, in: RoundedRectangle(cornerRadius: small ? 18 : 10))
-        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("添加图书")
+            .frame(width: small ? 44 : 92, height: small ? 44 : 40)
+            .background(LibraryPalette.evergreen, in: RoundedRectangle(cornerRadius: small ? 22 : 10))
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("添加")
     }
 
     private func header(small: Bool, width: CGFloat) -> some View {
@@ -521,8 +548,10 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
                 if route == .folders && !model.isAtRoot && !hasQuery {
                     Button { locatedID = nil; model.goUp() } label: { Image(systemName: "chevron.left").frame(width: 26, height: 36) }
                         .accessibilityLabel("上一级")
-                } else if small && route == .home && !hasQuery {
-                    Button { navigate(.profile) } label: { avatar }.accessibilityLabel("我的")
+                } else if small {
+                    Button(action: settings) {
+                        Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44)
+                    }.accessibilityLabel("设置")
                 }
                 Text(title).font(shelfHeading(small ? 22 : 30)).lineLimit(1).minimumScaleFactor(0.68)
                     .accessibilityAddTraits(.isHeader)
@@ -545,141 +574,149 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
         .animation(reduced ? nil : LibraryMotion.glide, value: searching)
     }
 
+    private func choose(_ value: ShelfFilter) {
+        filter = value
+        custom = nil
+        filtered = nil
+    }
+
+    @ViewBuilder private var filterMenu: some View {
+        ForEach([ShelfFilter.all, .reading, .wanted, .finished, .downloaded], id: \.self) { value in
+            Button { choose(value) } label: {
+                if filter == value && custom == nil { Label(value.title(in: index), systemImage: "checkmark") }
+                else { Text(value.title(in: index)) }
+            }
+        }
+        Divider()
+        Menu("专题") {
+            ForEach(index.topics) { topic in
+                Button(topic.title) { choose(.topic(topic.id)) }
+            }
+            Button("新建专题…") { topicName = ""; newTopic = true }
+        }
+        if !index.inbox.isEmpty { Button("待整理") { choose(.inbox) } }
+        Button("归档") { choose(.archived) }
+        Button("更多筛选与排序…") { advanced = true }
+    }
+
+    private var advancedRequest: CatalogWorkspaceSearchRequest? {
+        guard let custom, route == .books, active, revision == model.shelfRevision else { return nil }
+        return CatalogWorkspaceSearchRequest(workspacePath: model.store.root.path, documents: model.documents,
+            query: custom.query(section: custom.section, text: "", topicID: nil), sort: sort)
+    }
+
     @ViewBuilder private func content(small: Bool, width: CGFloat) -> some View {
         if revision == nil {
             ProgressView().padding(.top, 60)
-        } else if route == .home && !hasQuery {
-            VStack(alignment: .leading, spacing: small ? 24 : 36) {
-                ShelfShowcase(items: index.featured, width: width, details: { details = $0 },
-                              open: { open($0, resume: $0.metadata.readingStatus == .reading) }) {
-                    add()
-                    Button("新建文件夹", action: beginFolder)
-                } bookMenu: { bookMenu($0) }
-                if !index.books.isEmpty {
-                    VStack(spacing: small ? 14 : 19) {
-                        heading("最近入藏", destination: .books, link: "全部藏书", small: small)
-                        grid(Array(index.books.prefix(6)), small: small, width: width)
-                    }
-                }
-                if !index.recommended.isEmpty {
-                    VStack(spacing: 16) {
-                        heading("家人推荐", destination: .recommendations, link: "查看全部", small: small)
-                        recommendations(Array(index.recommended.prefix(2)), width: width)
-                    }
-                }
-                if !index.notes.isEmpty {
-                    heading("我的摘记", destination: .notes, link: "查看全部", small: small)
-                    ForEach(index.notes.prefix(3)) { line($0) }
-                }
-            }
-        } else if route == .profile && !hasQuery {
-            VStack(spacing: 3) {
-                HStack {
-                    avatar
-                    VStack(alignment: .leading) {
-                        Text(name).font(.headline)
-                        Text(model.syncStatusLine).font(.caption).foregroundStyle(LibraryPalette.muted)
-                    }
-                    Spacer()
-                    Menu { tools() } label: { Image(systemName: "gearshape").font(.title2).frame(width: 44, height: 44) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("账户和设置")
-                }
-                personalSections
-            }
+        } else if route == .notes {
+            if index.notes.isEmpty { emptyShelf }
+            else { LazyVStack(spacing: 10) { ForEach(index.notes) { line($0) } } }
         } else {
-            collection(results, small: small, width: width)
-        }
-    }
-
-    private func heading(_ text: String, destination: Destination, link: String, small: Bool) -> some View {
-        HStack {
-            Text(text).font(shelfHeading(small ? 20 : 24)).accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button { navigate(destination) } label: {
-                HStack { Text(link); Image(systemName: "chevron.right").font(.caption) }
-                    .font(.system(size: 13)).foregroundStyle(LibraryPalette.muted)
-            }
-        }
-    }
-
-
-    private func collection(_ items: [ShelfItem], small: Bool, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if small && route == .books && !index.topics.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(index.topics) { topic in
-                            Button { navigate(.topic(topic.id)) } label: { Label(topic.title, systemImage: "book.closed") }
-                        }
-                    }.buttonStyle(InkButtonStyle())
+            let request = advancedRequest
+            let items = custom == nil ? index.results(for: filter) : (filtered ?? [])
+            VStack(alignment: .leading, spacing: small ? 16 : 22) {
+                if custom == nil, filter == .all, let book = index.resume {
+                    resumeCard(book, small: small || width < 540)
                 }
-            }
-            HStack {
-                Text("\(items.count) 项").inkNumber(items.count).foregroundStyle(LibraryPalette.muted)
-                Spacer()
-                if route != .recommendations {
+                HStack(spacing: 12) {
+                    Menu { filterMenu } label: {
+                        HStack(spacing: 7) {
+                            Text(custom == nil ? filter.title(in: index) : "已筛选").font(shelfHeading(small ? 20 : 24)).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption)
+                        }.frame(minHeight: 44)
+                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityHint("筛选藏书")
+                    if case .topic(let id) = filter {
+                        Button("编辑专题") { details = index.items[id] }.foregroundStyle(LibraryPalette.pine)
+                    }
+                    Spacer(minLength: 0)
+                    Text("\(items.count) 项").inkNumber(items.count).foregroundStyle(LibraryPalette.muted).font(.callout)
                     Button { listMode.toggle() } label: {
-                        Image(systemName: listMode ? "square.grid.2x2" : "list.bullet").font(.title3)
-                            .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                        Image(systemName: listMode ? "square.grid.2x2" : "list.bullet").font(.title3).frame(width: 40, height: 44)
                     }.accessibilityLabel(listMode ? "封面视图" : "列表视图")
                 }
-            }
-            if items.isEmpty && !model.searching {
-                emptyShelf
-            } else if listMode && route != .recommendations {
-                LazyVStack(spacing: 12) {
-                    ForEach(items) { item in
-                        line(item).printEntrance(items.prefix(9).firstIndex { $0.id == item.id })
-                    }
+                if let custom {
+                    HStack {
+                        Text([custom.section.title, custom.summary, sort.title].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Spacer()
+                        Button("清除") { choose(.all) }
+                    }.font(.callout).foregroundStyle(LibraryPalette.pine)
                 }
-            } else if route == .recommendations {
-                recommendations(items, width: width)
-            } else {
-                grid(items, small: small, width: width)
+                if custom != nil && filtered == nil { ProgressView() }
+                else if items.isEmpty { emptyShelf }
+                else if listMode || filter == .archived || filter == .inbox {
+                    LazyVStack(spacing: 10) { ForEach(items) { line($0) } }
+                } else {
+                    grid(items, small: small, width: width)
+                }
+            }
+            .task(id: request) {
+                guard let request, let response = await CatalogWorkspaceSearchResult.load(request, store: model.store),
+                      request == advancedRequest, !Task.isCancelled else { return }
+                filtered = response.documents.compactMap { index.items[$0.id] }
             }
         }
-        .animation(reduced ? LibraryMotion.fade : LibraryMotion.glide, value: listMode)
+    }
+
+    private func resumeCard(_ item: ShelfItem, small: Bool) -> some View {
+        Button { open(item, resume: true) } label: {
+            HStack(spacing: small ? 20 : 46) {
+                Jacket(item: item).frame(width: small ? 89 : 126)
+                    .rotationEffect(.degrees(reduced ? 0 : -5))
+                VStack(alignment: .leading, spacing: small ? 8 : 13) {
+                    Label("上次读到", systemImage: "book").font(.callout).foregroundStyle(LibraryPalette.pine)
+                    Text(item.title).font(shelfHeading(small ? 24 : 34)).minimumScaleFactor(0.72).lineLimit(2)
+                    Text([item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · "))
+                        .font(small ? .caption : .callout).lineLimit(2)
+                    ShelfActionLabel(title: "接着读", small: small)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, small ? 18 : 46).padding(.vertical, small ? 20 : 26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    LibraryPalette.panel
+                    Image("LibraryLandscape").resizable().scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .mask(LinearGradient(colors: [.clear, .black.opacity(0.08), .black],
+                                             startPoint: small ? .top : .leading, endPoint: small ? .bottom : .trailing))
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: small ? 16 : 20))
+        }.contextMenu { bookMenu(item) }
     }
 
     private var emptyShelf: some View {
-        let text: String = switch route {
-        case .recommendations: "在书名旁点「…」，写一句推荐语。"
-        case .wanted: "在书名旁点「…」，选择「加入想读」。"
-        case .downloaded: "打开一本云端图书，或在菜单中选择「下载到本机」。"
-        case .notes: "新建一篇笔记，或在阅读时摘录原文。"
-        case .reading: "翻页后，阅读进度会显示在这里。"
-        case .finished: "在图书菜单中将读完的书标为已读。"
-        case .topic: "在「整理书架」中添加图书。"
-        default: "从右上角添加图书或笔记。"
-        }
-        return VStack(spacing: 14) {
-            Image(systemName: hasQuery ? "magnifyingglass" : route.label.1).font(.largeTitle)
-                .foregroundStyle(LibraryPalette.pine).printEntrance(0, hinge: true)
-            Text(hasQuery ? "没有找到匹配的内容" : "这里还没有内容").font(shelfHeading(22)).printEntrance(1)
-            Text(hasQuery ? "换个书名、作者或正文关键词试试。" : text).foregroundStyle(LibraryPalette.muted).printEntrance(2)
-        }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 64)
+        let notes = route == .notes
+        let all = filter == .all && custom == nil
+        return VStack(spacing: 12) {
+            Image(systemName: route.label.1).font(.largeTitle).foregroundStyle(LibraryPalette.pine)
+            Text(notes ? "还没有笔记" : all ? "还没有藏书" : "没有符合条件的资料").font(shelfHeading(22))
+            if notes || all {
+                Text(notes ? "点右上角的「＋」新建笔记，或从书里摘录。" : "点右上角的「＋」导入第一本书。")
+            } else {
+                if case .topic = filter { Text("在图书或笔记详情里勾选这个专题。") }
+                Button("查看全部藏书") { choose(.all) }.buttonStyle(InkButtonStyle())
+            }
+        }.foregroundStyle(LibraryPalette.muted).multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity).padding(.top, 60)
     }
 
     private func grid(_ items: [ShelfItem], small: Bool, width: CGFloat) -> some View {
         let count = width >= 735 ? 6 : width >= 540 ? 4 : width >= 300 ? 3 : 2
         let gap: CGFloat = small ? 17 : 26
-        // Let the first rows unfold diagonally. Later cells simply track scroll.
-        var entrance = [String: Int]()
-        for (position, item) in items.prefix(count * 3).enumerated() {
-            entrance[item.id] = position / count + position % count
-        }
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: count),
                          spacing: small ? 19 : 30) {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: 4) {
-                    Button { details = item } label: { Jacket(item: item) }
+                    Button { open(item) } label: { Jacket(item: item) }
                         .buttonStyle(JacketButtonStyle())
-                        .accessibilityLabel("查看《\(item.title)》详情")
+                        .accessibilityLabel("打开《\(item.title)》")
                         .padding(.bottom, small ? 6 : 10)
                     Button { open(item) } label: {
                         HStack(spacing: 5) {
-                                if let color = shelfTint(item.metadata.shelfColor) { Circle().fill(color).frame(width: 7, height: 7) }
-                                Text(item.title).font(.system(size: small ? 14 : 16, weight: .semibold)).lineLimit(1)
+                            if let color = shelfTint(item.metadata.shelfColor) { Circle().fill(color).frame(width: 7, height: 7) }
+                            Text(item.title).font(.system(size: small ? 14 : 16, weight: .semibold)).lineLimit(1)
                         }.contentShape(Rectangle())
                     }.help("打开《\(item.title)》")
                     HStack(spacing: 3) {
@@ -692,8 +729,6 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
                         more(item)
                     }.font(.system(size: small ? 12 : 13)).foregroundStyle(LibraryPalette.muted)
                 }
-                .printEntrance(entrance[item.id], hinge: true)
-                .shelfScroll()
                 .contextMenu { bookMenu(item) }.draggable(item.id)
             }
         }
@@ -703,10 +738,13 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
         HStack(spacing: 14) {
             Button { open(item) } label: {
                 HStack(spacing: 14) {
-                    Jacket(item: item).frame(width: 44)
+                    if item.document.kind == .pdf { Jacket(item: item).frame(width: 44) }
+                    else { Image(systemName: item.document.isCatalogTopic ? "square.stack" : "doc.text")
+                        .font(.title2).frame(width: 36).foregroundStyle(LibraryPalette.pine) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.title).font(.headline).lineLimit(2)
-                        Text([item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · "))
+                        Text(item.document.kind == .pdf ? [item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · ") :
+                                (item.document.isCatalogTopic ? "已归档专题" : index.tree.breadcrumb(item.document.parentId, rootName: model.rootTitle)))
                             .font(.callout).lineLimit(1).foregroundStyle(LibraryPalette.muted)
                     }
                     Spacer(minLength: 0)
@@ -716,68 +754,39 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
         }
         .padding(13).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))
         .shelfHighlight(radius: 12)
-        .shelfScroll()
         .contextMenu { bookMenu(item) }.draggable(item.id)
-    }
-
-    private func recommendations(_ items: [ShelfItem], width: CGFloat) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: width > 700 ? 2 : 1), spacing: 16) {
-            ForEach(items) { item in
-                Button { open(item) } label: {
-                    HStack(spacing: 20) {
-                        Jacket(item: item).frame(width: 64)
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("《\(item.title)》").font(.headline).lineLimit(1)
-                            Text(item.metadata.recommendation ?? "").font(.body).lineLimit(3).foregroundStyle(LibraryPalette.muted)
-                        }
-                        Spacer(minLength: 0)
-                    }.padding(20).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 15))
-                        .shelfHighlight(radius: 15)
-                        .printEntrance(items.prefix(6).firstIndex { $0.id == item.id })
-                }.contextMenu { bookMenu(item) }
-            }
-        }
     }
 
     private func more(_ item: ShelfItem) -> some View {
         Menu { bookMenu(item) } label: {
-            Image(systemName: "ellipsis").frame(width: 25, height: 18).contentShape(Rectangle())
+            Image(systemName: "ellipsis").frame(width: 38, height: 32).contentShape(Rectangle())
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel("\(item.title)的更多操作")
     }
 
     @ViewBuilder private func bookMenu(_ item: ShelfItem) -> some View {
-        Button("打开") { open(item) }
-        if item.document.kind == .folder {
-            Button(model.folderPins.contains(item.id) ? "从常用文件夹移除" : "设为常用文件夹") {
-                model.toggleFolderPin(item.id)
+        let doc = item.document
+        if doc.isCatalogTopic {
+            Button("专题详情") { details = item }
+        } else {
+            if doc.kind == .folder {
+                Button(model.folderPins.contains(item.id) ? "从常用文件夹移除" : "设为常用文件夹") {
+                    model.toggleFolderPin(item.id)
+                }
+            } else if doc.kind == .pdf {
+                Button("图书详情") { details = item }
+            } else if item.metadata.archived || filter == .inbox || item.metadata.category == .book || item.metadata.category == .paper {
+                Button("笔记详情") { details = item }
             }
-        }
-        if hasQuery || route != .folders {
-            if index.tree.root(of: item.document.parentId) != nil {
+            if (hasQuery || route != .folders) && index.tree.root(of: doc.parentId) != nil {
                 Button("在文件夹中显示") { locate(item) }
             }
-        }
-        if item.document.kind != .folder {
-            Button("图书详情") { details = item }
-            if item.document.kind == .pdf && !item.available && model.client != nil && !model.isLocalWorkspace {
+            if doc.kind == .pdf && !item.available && model.client != nil && !model.isLocalWorkspace {
                 Button(downloads.contains(item.id) ? "正在下载…" : "下载到本机") { download(item) }
                     .disabled(downloads.contains(item.id))
             }
-            Button(item.metadata.recommendation == nil ? "推荐给家人…" : "编辑推荐语…") {
-                draft = item.metadata.recommendation ?? ""
-                writing = item
-            }
-            if item.metadata.wantToRead == true && item.metadata.readingStatus == .toRead {
-                Button("移出想读") { update(item) { $0.wantToRead = nil } }
-            } else {
-                Button("加入想读") { update(item) { $0.readingStatus = .toRead; $0.wantToRead = true } }
-            }
-            Button("标为在读") { update(item) { $0.readingStatus = .reading; $0.wantToRead = nil } }
-            Button("标为已读") { update(item) { $0.readingStatus = .finished; $0.wantToRead = nil } }
-            Divider()
+            actions(doc)
         }
-        actions(item.document)
     }
 
     private func download(_ item: ShelfItem) {
@@ -798,364 +807,6 @@ struct FamilyShelf<Add: View, Tools: View, Actions: View>: View {
         }
     }
 
-    private func update(_ item: ShelfItem, change: (inout CatalogMetadata) -> Void) {
-        do {
-            _ = try model.store.updateCatalog(id: item.id, mutate: change)
-            model.catalogChanged()
-            writing = nil
-        } catch { model.reportLocal("更新藏书", error: error) }
-    }
-
-    private func bookDetails(_ item: ShelfItem) -> some View {
-        let m = item.metadata
-        let wants = m.wantToRead == true && m.readingStatus == .toRead
-        let reading = m.readingStatus == .reading
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack {
-                    Text("图书详情").font(shelfHeading(23))
-                    Spacer()
-                    Button { details = nil } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(LibraryPalette.muted)
-                    }.keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
-                }
-                HStack(spacing: 22) {
-                    Jacket(item: item).frame(width: 110).printEntrance(0, hinge: true)
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(item.title).font(shelfHeading(24)).lineLimit(3).minimumScaleFactor(0.75).printEntrance(1)
-                        Text(item.byline).foregroundStyle(LibraryPalette.muted).printEntrance(2)
-                        if let position = item.position, reading {
-                            Text(position.summary).font(.caption)
-                            if let fraction = item.fraction { ProgressView(value: fraction) }
-                        }
-                        Button {
-                            details = nil
-                            open(item, resume: reading)
-                        } label: { ShelfActionLabel(title: reading ? "继续阅读" : "打开阅读", small: true) }
-                    }
-                }
-                if index.tree.root(of: item.document.parentId) != nil {
-                    Button { details = nil; locate(item) } label: {
-                        Label(index.tree.breadcrumb(item.document.parentId, rootName: model.rootTitle), systemImage: "folder")
-                            .foregroundStyle(LibraryPalette.pine).multilineTextAlignment(.leading)
-                    }.help("在文件夹中显示")
-                }
-                if !m.abstract.isEmpty { Text(m.abstract).lineSpacing(5).textSelection(.enabled) }
-                if let recommendation = m.recommendation {
-                    Text(recommendation).padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))
-                }
-                Divider()
-                if reading || m.readingStatus == .finished {
-                    Button {
-                        update(item) { $0.readingStatus = reading ? .finished : .reading; $0.wantToRead = nil }
-                    } label: { Label(reading ? "标为已读" : "移回在读", systemImage: reading ? "checkmark.circle" : "book") }
-                } else {
-                    Button {
-                        update(item) { $0.readingStatus = .toRead; $0.wantToRead = wants ? nil : true }
-                    } label: { Label(wants ? "移出想读" : "加入想读", systemImage: wants ? "bookmark.fill" : "bookmark") }
-                }
-                if item.document.kind == .pdf {
-                    if item.available {
-                        Label("已下载到本机", systemImage: "checkmark.icloud").foregroundStyle(LibraryPalette.muted)
-                    } else if model.client != nil && !model.isLocalWorkspace {
-                        Button { download(item) } label: {
-                            Label(downloads.contains(item.id) ? "正在下载…" : "下载到本机", systemImage: "arrow.down.circle")
-                        }.disabled(downloads.contains(item.id))
-                    } else {
-                        Label("本机暂时没有这本书的原件", systemImage: "icloud.slash").foregroundStyle(LibraryPalette.muted)
-                    }
-                }
-                Button {
-                    draft = m.recommendation ?? ""
-                    writing = item
-                } label: { Label(m.recommendation == nil ? "推荐给家人" : "编辑推荐语", systemImage: "paperplane") }
-                ForEach(index.topics.filter { m.topicIDs.contains($0.id) }) { topic in
-                    Button { details = nil; navigate(.topic(topic.id)) } label: {
-                        Label(topic.title, systemImage: "book.closed")
-                    }
-                }
-                if let error = model.localOperationError { Text(error).foregroundStyle(.red).font(.callout) }
-            }.padding(24)
-        }
-        .buttonStyle(ShelfButtonStyle()).foregroundStyle(LibraryPalette.ink).background(LibraryPalette.paper)
-        .frame(minWidth: 310, idealWidth: 510, minHeight: 400, idealHeight: 560)
-        .sheet(item: $writing) { selection in recommendationEditor(selection) }
-    }
-
-    private func recommendationEditor(_ item: ShelfItem) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("推荐给家人").font(shelfHeading(24))
-            Text("《\(item.title)》").font(.headline).lineLimit(2)
-            TextField("写一句推荐语", text: $draft, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder)
-            Text(model.isLocalWorkspace ? "保存到这台设备的书架。" : "推荐语会同步到使用这个书库的设备。")
-                .font(.caption).foregroundStyle(LibraryPalette.muted)
-            HStack {
-                if item.metadata.recommendation != nil {
-                    Button("撤下推荐", role: .destructive) {
-                        update(item) { $0.recommendation = nil; $0.recommendedAt = nil }
-                    }
-                }
-                Spacer()
-                Button("取消") { writing = nil }.keyboardShortcut(.cancelAction)
-                Button("保存") {
-                    update(item) { $0.recommendation = draft.trimmingCharacters(in: .whitespacesAndNewlines); $0.recommendedAt = Date() }
-                }
-                .buttonStyle(InkButtonStyle(prominent: true))
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(24).frame(minWidth: 310, idealWidth: 440).background(LibraryPalette.paper)
-        .presentationDetents([.medium, .large])
-    }
-}
-
-/// Bound the display to five books. Keep the current reading order and
-/// deduplicate books that are both notes and catalog entries.
-extension ShelfIndex {
-    var featured: [ShelfItem] {
-        var seen = Set<String>()
-        var display: [ShelfItem] = []
-        for section in [reading, books, notes] {
-            for item in section.prefix(5) where seen.insert(item.id).inserted {
-                display.append(item)
-                if display.count == 5 { return display }
-            }
-        }
-        return display
-    }
-}
-
-enum BookFan {
-    static func slot(_ index: Int, focus: Int, count: Int) -> Int {
-        let distance = (index - focus + count) % count
-        return distance > count / 2 ? distance - count : distance
-    }
-
-    static func step(_ direction: Int, from index: Int, count: Int) -> Int {
-        (index + direction + count) % count
-    }
-}
-
-private struct ShelfShowcase<Add: View, Context: View>: View {
-    let items: [ShelfItem]
-    let width: CGFloat
-    let details: (ShelfItem) -> Void
-    let open: (ShelfItem) -> Void
-    @ViewBuilder var add: () -> Add
-    @ViewBuilder var bookMenu: (ShelfItem) -> Context
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var pickedID: String?
-    @State private var plate = 0
-    @State private var spread = false
-    @State private var hovered = false
-    @GestureState(resetTransaction: Transaction(animation: LibraryMotion.touch)) private var drag: CGFloat = 0
-
-    // These are the library's unlettered jacket illustrations, never documents.
-    private let designs = [0, 3, 2, 11, 5]
-    private var empty: Bool { items.isEmpty }
-    private var compact: Bool { width < 490 }
-    private var count: Int { empty ? designs.count : items.count }
-    private var focus: Int { empty ? plate : items.firstIndex(where: { $0.id == pickedID }) ?? 0 }
-    private var cover: CGFloat {
-        if compact { return min(empty ? 138 : 100, width * 0.32) }
-        return min(empty ? 199 : 152, width * 0.17)
-    }
-    private var ink: Color { Color(red: 0.09, green: 0.21, blue: 0.18) }
-
-    var body: some View {
-        Group {
-            if compact {
-                VStack(spacing: empty ? 22 : 10) {
-                    fan.frame(height: cover * 1.89)
-                    copy.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 22).padding(.vertical, 24)
-            } else {
-                HStack(spacing: 0) {
-                    copy.frame(width: width * 0.395, alignment: .leading)
-                    fan.frame(width: width * 0.49, height: cover * 1.94)
-                }
-                .frame(minHeight: empty ? 318 : 240)
-                .padding(.vertical, empty ? 30 : 13)
-            }
-        }
-        .frame(width: width)
-        .foregroundStyle(ink)
-        .background {
-            ZStack(alignment: .bottomTrailing) {
-                Color(red: 0.94, green: 0.93, blue: 0.88)
-                Image("LibraryLandscape").resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .scaleEffect(spread || reduced ? 1 : 1.09, anchor: .bottomTrailing)
-                    .mask(LinearGradient(colors: [.clear, .black.opacity(0.32), .black],
-                                         startPoint: compact ? .bottom : .leading, endPoint: compact ? .top : .trailing))
-                    .accessibilityHidden(true)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: compact ? 17 : 22))
-        .animation(reduced ? nil : LibraryMotion.glide, value: empty)
-        .animation(reduced ? nil : LibraryMotion.glide, value: focus)
-        .onAppear { withAnimation(reduced ? nil : LibraryMotion.turn.delay(0.06)) { spread = true } }
-    }
-
-    @ViewBuilder private var copy: some View {
-        if empty {
-            VStack(alignment: .leading, spacing: compact ? 12 : 18) {
-                imprint("EX LIBRIS").printEntrance()
-                Text("家庭图书馆").font(shelfHeading(compact ? 35 : min(62, width * 0.069)))
-                    .lineLimit(1).minimumScaleFactor(0.7).printEntrance(1)
-                Text("把第一本书放上书架").font(.system(size: compact ? 15 : 17)).printEntrance(2)
-                Menu(content: add) { ShelfActionLabel(title: "添加图书", small: compact) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .padding(.top, 8).printEntrance(3)
-            }
-        } else {
-            let item = items[focus]
-            let resume = item.metadata.readingStatus == .reading
-            VStack(alignment: .leading, spacing: compact ? 11 : 15) {
-                Button { open(item) } label: {
-                    VStack(alignment: .leading, spacing: compact ? 7 : 11) {
-                        imprint(resume ? "继续阅读" : "开始阅读")
-                        Text(item.title).font(shelfHeading(compact ? 26 : min(40, width * 0.052)))
-                            .lineLimit(2).minimumScaleFactor(0.68)
-                            .accessibilityAddTraits(.isHeader)
-                        Text([item.byline, item.position?.summary].compactMap { $0 }.joined(separator: "  ·  "))
-                            .font(.system(size: compact ? 13 : 14)).lineLimit(1).minimumScaleFactor(0.8)
-                        if let fraction = item.fraction {
-                            HStack(spacing: 9) {
-                                ReadingProgress(fraction: fraction, color: LibraryPalette.evergreen)
-                                    .frame(maxWidth: 190).frame(height: 4)
-                                    .background(.black.opacity(0.1), in: Capsule())
-                                Text("\(Int(fraction * 100))%").font(.caption.weight(.semibold))
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .id(item.id).transition(LibraryMotion.typeset(reduced: reduced))
-                    .animation(reduced ? LibraryMotion.fade : LibraryMotion.glide, value: item.id)
-                }
-                .contextMenu { bookMenu(item) }
-                HStack(spacing: 3) {
-                    Button { open(item) } label: {
-                        ShelfActionLabel(title: resume ? "接着读" : "打开阅读", small: compact || width < 700)
-                    }
-                    Spacer(minLength: 0)
-                    if count > 1 {
-                        stepButton(-1)
-                        Text("\(focus + 1)/\(count)").font(.caption).inkNumber(focus)
-                        stepButton(1)
-                    }
-                }
-            }
-            .printEntrance(1)
-        }
-    }
-
-    private func imprint(_ title: String) -> some View {
-        HStack(spacing: 10) {
-            Rectangle().frame(width: 30, height: 1)
-                .scaleEffect(x: spread || reduced ? 1 : 0, anchor: .leading)
-            Text(title).tracking(2.5).font(.system(size: 12, weight: .semibold))
-        }
-        .foregroundStyle(LibraryPalette.evergreen)
-    }
-
-    private func stepButton(_ direction: Int) -> some View {
-        Button { advance(direction) } label: {
-            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: compact || width >= 645 ? 44 : 32, height: 44).contentShape(Rectangle())
-        }
-        .accessibilityLabel(direction < 0 ? "上一本" : "下一本")
-    }
-
-    private func advance(_ direction: Int) {
-        let next = BookFan.step(direction, from: focus, count: count)
-        if empty { plate = next } else { pickedID = items[next].id }
-    }
-
-    private var fan: some View {
-        ZStack {
-            if empty {
-                Button { advance(1) } label: {
-                    ZStack {
-                        ForEach(designs.indices, id: \.self) { i in
-                            leaf(i) {
-                                Image("Jacket\(designs[i])").resizable()
-                                    .overlay(alignment: .leading) {
-                                        LinearGradient(colors: [.black.opacity(0.35), .white.opacity(0.28), .clear],
-                                                       startPoint: .leading, endPoint: .trailing)
-                                            .frame(width: cover * 0.07)
-                                    }
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                }.accessibilityLabel("切换封面插画")
-            } else {
-                ForEach(items) { item in
-                    let index = items.firstIndex(where: { $0.id == item.id }) ?? 0
-                    let selected = index == focus
-                    leaf(index) {
-                        Button {
-                            if selected { details(item) } else { pickedID = item.id }
-                        } label: {
-                            Jacket(item: item)
-                        }
-                        .buttonStyle(JacketButtonStyle())
-                        .accessibilityLabel(selected ? "查看《\(item.title)》详情" : "展示《\(item.title)》")
-                        .contextMenu { bookMenu(item) }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .animation(reduced ? nil : LibraryMotion.turn, value: focus)
-        .animation(reduced ? nil : LibraryMotion.glide, value: hovered)
-        .onHover { hovered = $0 }
-        .simultaneousGesture(DragGesture(minimumDistance: 20)
-            .updating($drag) { value, progress, _ in
-                guard count > 1, !reduced, abs(value.translation.width) > abs(value.translation.height) else { return }
-                progress = max(-1, min(1, value.translation.width / cover))
-            }
-            .onEnded { value in
-                let delta = value.translation
-                if abs(delta.width) > max(26, abs(delta.height) * 1.4) { advance(delta.width < 0 ? 1 : -1) }
-            })
-    }
-
-    private func leaf<Content: View>(_ i: Int, @ViewBuilder content: () -> Content) -> some View {
-        let slot = BookFan.slot(i, focus: focus, count: count)
-        let depth = CGFloat(abs(slot))
-        let amount: CGFloat = reduced ? 1 : (spread ? (hovered ? 1.09 : 1) : 0)
-        let x = CGFloat(slot) * amount
-        let balance: CGFloat = count.isMultiple(of: 2) ? 0.16 * amount : 0
-        let tilt = x * 13 + drag * 8
-        return content()
-            .frame(width: cover, height: cover * 1.5)
-            .background {
-                RoundedRectangle(cornerRadius: 4).fill(.white)
-                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.black.opacity(0.18)) }
-                    .offset(x: 1, y: 3)
-            }
-            .shadow(color: .black.opacity(0.21), radius: 9, x: 2, y: 8)
-            .scaleEffect(1 - depth * 0.065)
-            #if os(macOS)
-            // Keep resting layers affine so AppKit snapshots preserve their offsets.
-            .scaleEffect(x: 1 - abs(x) * 0.013, y: 1)
-            #else
-            .rotation3DEffect(.degrees(-6 * x), axis: (0, 1, 0), perspective: 0.34)
-            #endif
-            .rotationEffect(.degrees(tilt))
-            .offset(x: cover * (x * 0.405 + drag * 0.21 - balance),
-                    y: cover * (depth * 0.068 - (hovered && !reduced && slot == 0 ? 0.055 : 0.025)))
-            .zIndex(3 - Double(depth))
-    }
 }
 
 private struct ShelfActionLabel: View {

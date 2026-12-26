@@ -5,16 +5,42 @@ async function load(page, text='') {
   await page.waitForFunction(() => window.tlEditorReady);
   await page.evaluate(value => window.tlSetMarkdown(value),text);
 }
+test('compact insert menu stays on screen and returns focus on Escape', async ({page}) => {
+  await page.setViewportSize({width: 320, height: 620});
+  await load(page, '笔记');
+  const menu = page.locator('#insert-menu summary');
+  const math = page.getByRole('button', {name: '公式'});
+  await expect(math).toBeHidden();
+  await menu.click();
+  await expect(math).toBeInViewport({ratio: 1});
+  await page.keyboard.press('Escape');
+  await expect(math).toBeHidden();
+  await expect(menu).toBeFocused();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption('source');
+  const source = page.getByRole('textbox', {name:'Markdown 源码'});
+  await source.focus();
+  await page.keyboard.press('ControlOrMeta+End');
+  await menu.click();
+  await math.click();
+  await expect(math).toBeHidden();
+  await expect(source).toHaveValue(/笔记[\s\S]*E = mc\^2/);
+  await menu.click();
+  await page.getByRole('button', {name:'流程图'}).click();
+  await expect(source).toHaveValue(/E = mc\^2[\s\S]*flowchart LR/);
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption('read');
+  await expect(menu).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
 test('opening and switching modes preserves exact Markdown without autosave',async ({page})=>{
   await load(page);
   const text='# 研究\n\n`foo ${bar}` 和 **粗体**\n\n| 项 | 值 |\n|---|---|\n|甲|1|\n\n- [x] 完成\n\n$$\n\\frac{a}{b}\n$$\n';
   await page.evaluate(text=>{window.changes=[];window.addEventListener('tl-change',event=>window.changes.push(event.detail));window.tlSetMarkdown(text);},text);
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview table')).toBeVisible();
   await expect(page.locator('#preview .katex')).toBeVisible();
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await expect(page.getByRole('textbox',{name:'Markdown 源码'})).toHaveValue(text);
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   expect(await page.evaluate(()=>window.tlGetMarkdown())).toBe(text);
   expect(await page.evaluate(()=>window.changes)).toEqual([]);
 });
@@ -27,13 +53,13 @@ test('rich editing saves rendered text, supports undo, and retains source on mod
   await expect.poll(()=>page.evaluate(()=>window.tlGetMarkdown())).not.toContain('appended');
   await page.keyboard.type(' appended');
   await expect.poll(()=>page.evaluate(()=>window.tlGetMarkdown())).toContain('appended');
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   expect(await page.getByRole('textbox',{name:'Markdown 源码'}).inputValue()).toContain('appended');
 });
 test('offline Mermaid and math render; bad syntax exposes source and error',async ({page})=>{
   await load(page,'```mermaid\nflowchart LR\nA[论文] --> B[笔记]\n```\n\n$x^2$\n');
   await page.context().setOffline(true);
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview .diagram svg')).toBeVisible();
   await expect(page.locator('#preview .diagram svg')).toContainText('论文');
   await expect(page.locator('#preview .diagram svg')).toContainText('笔记');
@@ -98,7 +124,7 @@ test('late rich Mermaid results cannot resurrect a removed preview',async ({page
 });
 test('source entry does not execute HTML, scripts, interpolation, or unsafe URLs',async ({page})=>{
   await load(page,'<img src=x onerror="window.evil=1"><script>window.evil=2</script>\n\n[bad](javascript:alert(1))\n\n`${window.evil=3}`');
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   expect(await page.evaluate(()=>window.evil)).toBeUndefined();
   expect(await page.locator('#preview script').count()).toBe(0);
   expect(await page.locator('#preview [onerror]').count()).toBe(0);
@@ -108,26 +134,26 @@ test('legacy voice and image block Markdown is preserved and playable',async ({p
   const text='<!--tl:voice id="v" duration="1.5"-->\n[voice](media/demo.m4a)\ncaption\n<!--/tl:voice-->';
   await load(page,text);
   await expect(page.getByRole('textbox',{name:'Markdown 源码'})).toHaveValue(text);
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview audio')).toHaveAttribute('controls','');
   expect(await page.evaluate(()=>window.tlGetMarkdown())).toBe(text);
 });
 test('image upload embeds persistent data in browser fixture and survives reopening',async ({page})=>{
   await load(page,'');
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await page.locator('#image-file').setInputFiles({name:'pixel.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jU1kAAAAASUVORK5CYII=','base64')});
   await expect.poll(()=>page.evaluate(()=>window.tlGetMarkdown())).toContain('data:image/png;base64,');
   const text=await page.evaluate(()=>window.tlGetMarkdown());
   await load(page,text);
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview img')).toBeVisible();
 });
 test('mobile and dark mode controls remain usable without horizontal overflow',async ({page})=>{
   await page.setViewportSize({width:390,height:844});await page.emulateMedia({colorScheme:'dark'});
   await load(page,'# 论文笔记\n\n中文输入与阅读。\n');
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await page.getByRole('textbox',{name:'Markdown 源码'}).fill('# 手机笔记\n\n离线内容');
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview')).toContainText('离线内容');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({path:'test-results/mobile-dark.png',fullPage:true});
@@ -137,15 +163,15 @@ test('archived notes open in reading mode and resume the same Markdown after exp
   await load(page,text);
   await page.evaluate(()=>window.tlSetReadOnly(true));
   await expect(page.locator('#preview')).toContainText('长期保留');
-  await expect(page.getByRole('button',{name:'排版',exact:true})).toBeDisabled();
-  await expect(page.getByRole('button',{name:'源码',exact:true})).toBeDisabled();
+  await expect(page.getByRole('combobox',{name:'编辑模式'})).toBeDisabled();
+  await expect(page.locator('#format-tools')).toBeHidden();
   await page.evaluate(()=>{window.tlSetPreview(false);window.tlFind('长期保留');});
   await expect(page.locator('#preview')).toBeVisible();
   await expect(page.locator('#source')).toBeHidden();
   expect(await page.evaluate(()=>window.tlGetMarkdown())).toBe(text);
   await page.evaluate(()=>window.tlSetReadOnly(false));
   await expect(page.getByRole('textbox',{name:'笔记正文',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await expect(page.locator('#source')).toHaveValue(text);
 });
 test('archiving during rich input collects the last transaction before switching to read mode',async({page})=>{
@@ -161,12 +187,12 @@ test('immediate mode switch flushes the final rich transaction',async ({page})=>
   await page.getByRole('textbox',{name:'笔记正文',exact:true}).click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.type('last keystrokes');
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   expect(await page.getByRole('textbox',{name:'Markdown 源码'}).inputValue()).toContain('last keystrokes');
 });
 test('failed local save retains text against host refresh and offers retry',async ({page})=>{
   await load(page,'old');
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await page.getByRole('textbox',{name:'Markdown 源码'}).fill('unsaved work');
   await page.evaluate(()=>window.tlSaved(false,'磁盘已满'));
   await expect(page.getByRole('button',{name:'重试保存'})).toBeVisible();
@@ -188,7 +214,7 @@ async function nativeLoad(page,text) {
     }};
   });
   await load(page,text);
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
 }
 for (const entry of ['clean refresh','canonical save']) {
   test(`source caret stays in its paragraph across ${entry} while native typing continues`,async({page})=>{
@@ -258,7 +284,7 @@ test('source caret maps large notes with separate remote edits and a preceding d
 test('an idle rich peer never rewrites source spaces and trailing newlines received from sync',async({page,context})=>{
   const peer=await context.newPage();
   await nativeLoad(page,'# note\n\n');await nativeLoad(peer,'# note\n\n');
-  await peer.getByRole('button',{name:'排版',exact:true}).click();
+  await peer.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   const source=page.getByRole('textbox',{name:'Markdown 源码'});
   await source.focus();await source.press('ControlOrMeta+End');
   let expected='# note\n\n';
@@ -370,7 +396,7 @@ test('native autosave serializes rapid edits and keeps their actual base after a
 });
 test('remote refresh during rich typing preserves the old edit base for native merge',async({page})=>{
   await nativeLoad(page,'alpha\n\nbeta\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   await page.getByRole('textbox',{name:'笔记正文',exact:true}).click();
   await page.keyboard.press('ControlOrMeta+End');await page.keyboard.type(' LOCAL');
   expect(await page.evaluate(()=>window.tlAcceptUpdate('REMOTE alpha\n\nbeta\n'))).toBe(false);
@@ -384,7 +410,7 @@ test('remote refresh during rich typing preserves the old edit base for native m
 for(const entry of ['clean refresh','canonical save']) {
   test(`rich caret stays in the active paragraph across ${entry} and subsequent typing`,async({page})=>{
     await nativeLoad(page,'Remote: base\n\nLocal: baseabcd\n\nTail: keep\n');
-    await page.getByRole('button',{name:'排版',exact:true}).click();
+    await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
     const editor=page.getByRole('textbox',{name:'笔记正文',exact:true});await editor.focus();
     await editor.locator('p').nth(1).evaluate(paragraph=>{
       const range=document.createRange();range.selectNodeContents(paragraph);range.collapse(false);
@@ -406,7 +432,7 @@ for(const entry of ['clean refresh','canonical save']) {
 }
 test('rich selection survives inserted blocks and nested list changes on both sides',async({page})=>{
   await nativeLoad(page,'Remote: base\n\n- first\n- Local: base\n- last\n\nTail: keep\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   const editor=page.getByRole('textbox',{name:'笔记正文',exact:true});await editor.focus();
   await editor.locator('li p').nth(1).evaluate(paragraph=>{
     const range=document.createRange();range.selectNodeContents(paragraph);range.collapse(false);
@@ -422,7 +448,7 @@ test('rich selection survives inserted blocks and nested list changes on both si
 });
 test('rich selection preserves an intact word between two same-line remote edits',async({page})=>{
   await nativeLoad(page,'aaa KEEP zzz\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   const editor=page.getByRole('textbox',{name:'笔记正文',exact:true});await editor.focus();
   await editor.locator('p').evaluate(paragraph=>{
     const selection=window.getSelection();selection.setBaseAndExtent(paragraph.firstChild,8,paragraph.firstChild,4);
@@ -436,7 +462,7 @@ test('rich selection preserves an intact word between two same-line remote edits
 });
 test('rich caret survives remote formatting that splits an unchanged text node',async({page})=>{
   await nativeLoad(page,'aaa KEEP zzz\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   const editor=page.getByRole('textbox',{name:'笔记正文',exact:true});await editor.focus();
   await editor.locator('p').evaluate(paragraph=>{
     const selection=window.getSelection();selection.setBaseAndExtent(paragraph.firstChild,8,paragraph.firstChild,8);
@@ -448,7 +474,7 @@ test('rich caret survives remote formatting that splits an unchanged text node',
 });
 test('undoing local rich typing does not undo independent remote changes',async({page})=>{
   await nativeLoad(page,'Remote: base\n\nLocal: base\n\nTail: keep\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   const editor=page.getByRole('textbox',{name:'笔记正文',exact:true});await editor.focus();
   await editor.locator('p').nth(1).evaluate(paragraph=>{
     const range=document.createRange();range.selectNodeContents(paragraph);range.collapse(false);
@@ -469,7 +495,7 @@ test('updating a hidden rich editor never steals the source caret or keyboard fo
   expect(await page.evaluate(()=>window.tlAcceptUpdate('Remote: remotely changed\n\nLocal: base\n\nTail: separately changed\n'))).toBe(true);
   await expect(source).toBeFocused();await page.keyboard.type('XYZ');
   expect(await source.inputValue()).toBe('Remote: remotely changed\n\nLocal: baseXYZ\n\nTail: separately changed\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   expect(await page.evaluate(()=>window.tlGetMarkdown())).toContain('Local: baseXYZ');
 });
 test('conflicting native save keeps editable draft against later refreshes',async({page})=>{
@@ -491,12 +517,12 @@ test('native image bridge saves a portable relative path and renders the local a
   await expect.poll(()=>page.evaluate(()=>window.nativeUploads.length)).toBe(1);
   await page.evaluate(()=>window.tlAttachmentResult(window.nativeUploads[0].id,'media/test.png',null));
   await expect.poll(()=>page.evaluate(()=>window.tlGetMarkdown())).toContain('](media/test.png)');
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview img')).toHaveAttribute('src','library-asset://local/media/test.png');
 });
 test('rich native image import inserts a block and persists it before closing',async({page})=>{
   await nativeLoad(page,'Before image\n');
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   await page.getByRole('textbox',{name:'笔记正文',exact:true}).click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.locator('#image-file').setInputFiles({name:'pixel[1].png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jU1kAAAAASUVORK5CYII=','base64')});
@@ -516,7 +542,7 @@ test('rich native image import inserts a block and persists it before closing',a
   await page.evaluate(save=>window.tlSaveResult(save.requestId,true,save.proposedMarkdown),proposal);
   await expect.poll(()=>page.evaluate(()=>window.closePayload?.saved)).toBe(true);
   expect(await page.evaluate(()=>window.closePayload.proposedMarkdown)).toBe(proposal.proposedMarkdown);
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await expect(page.locator('#source')).toHaveValue(proposal.proposedMarkdown);
   await load(page,proposal.proposedMarkdown);
   await expect(page.locator('#rich img[data-type="image-block"]')).toHaveAttribute('src','library-asset://local/media/rich.png');
@@ -533,6 +559,7 @@ test('rich image replaces selected text without losing surrounding paragraphs an
   });
   await expect.poll(()=>page.evaluate(()=>window.getSelection()?.toString())).toBe('replace');
   const chooser=page.waitForEvent('filechooser');
+  await page.locator('#insert-menu summary').click();
   await page.getByRole('button',{name:'图片',exact:true}).click();
   await (await chooser).setFiles({name:'pixel.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jU1kAAAAASUVORK5CYII=','base64')});
   const image=page.locator('#rich img[data-type="image-block"]');
@@ -578,9 +605,9 @@ test('standard image descriptions and captions survive rich edits, source, read 
   const saved=await page.evaluate(()=>window.tlGetMarkdown());
   expect(saved).toContain(`![研究图：甲 & 乙](${imageData} "原作者说明")`);
   expect(saved).not.toContain('tokenlibrary-image:');
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   await expect(page.locator('#source')).toHaveValue(saved);
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview img')).toHaveAttribute('alt','研究图：甲 & 乙');
   await load(page,saved);
   await expect(image).toHaveAttribute('alt','研究图：甲 & 乙');
@@ -596,7 +623,7 @@ test('legacy image descriptions stay readable when switching rich to read withou
   },original);
   const expected=['流程关系图 & 对照','图片','1.00','2024','"图" <甲>'];
   for(let index=0;index<expected.length;index++) await expect(page.locator('#rich img[data-type="image-block"]').nth(index)).toHaveAttribute('alt',expected[index]);
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   for(let index=0;index<expected.length;index++) await expect(page.locator('#preview img').nth(index)).toHaveAttribute('alt',expected[index]);
   await expect(page.getByRole('img',{name:'流程关系图 & 对照',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>window.tlGetMarkdown())).toBe(original);
@@ -649,7 +676,7 @@ test('legacy numeric image ratio retains caption, resizing and semantic alt afte
   await load(page,saved);
   await expect(page.locator('#rich .caption-input')).toHaveValue('补充说明');
   await expect.poll(()=>image.evaluate(element=>element.dataset.height)).toBe('135.00');
-  await page.getByRole('button',{name:'阅读',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
   await expect(page.locator('#preview img')).toHaveAttribute('alt','流程关系图');
   await expect(page.locator('#preview')).not.toContainText('tokenlibrary-image:');
 });
@@ -711,19 +738,19 @@ test('closing waits until native image import is inserted and saved',async({page
 test('rich source links keep the internal route and version while unsafe protocols stay blocked',async({page})=>{
   const url='tokenlibrary://document/01234567-89ab-cdef-0123-456789abcdef?page=3&hash=abc123';
   await nativeLoad(page,`[来源资料](${url})\n\n[危险](javascript:alert(1))\n`);
-  await page.getByRole('button',{name:'排版',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'排版'});
   await expect(page.locator('#rich a').filter({hasText:'来源资料'})).toHaveAttribute('href',url);
   expect(await page.locator('#rich a[href^="javascript:"]').count()).toBe(0);
   await page.locator('#rich a').filter({hasText:'来源资料'}).click();
   expect(await page.evaluate(()=>window.nativeLinks)).toContain(url);
-  await page.getByRole('button',{name:'源码',exact:true}).click();
+  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
   expect(await page.getByRole('textbox',{name:'Markdown 源码'}).inputValue()).toContain(url);
 });
 test('reduced motion keeps the reading pane and toolbar still',async ({page})=>{
   await page.emulateMedia({reducedMotion:'reduce'});
   await load(page,'# 安静阅读');
-  const read=page.locator('button[data-mode="read"]');
-  await read.click();
+  const read=page.getByRole('combobox',{name:'编辑模式'});
+  await read.selectOption('read');
   await expect(page.locator('#preview')).toBeVisible();
   await expect(page.locator('#preview')).toHaveCSS('animation-name','none');
   await expect(read).toHaveCSS('transition-duration','0s');

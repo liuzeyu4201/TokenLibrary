@@ -247,8 +247,8 @@ struct PDFZoomTools: View {
                 .frame(width: 59, height: 30)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityLabel("缩放与阅读方式")
-            .accessibilityValue("\(handle.percent)%").help("缩放与阅读方式")
+            .buttonStyle(.plain).accessibilityLabel("显示")
+            .accessibilityValue("\(handle.percent)%").help("显示 · 缩放与阅读方式")
             .popover(isPresented: $presented) { zoomPanel.presentationCompactAdaptation(.popover) }
             ReaderIconButton(icon: "plus", title: "放大") { handle.step(increase: true) }
                 .disabled(handle.scale >= PDFZoomSetting.range.upperBound)
@@ -330,37 +330,5 @@ struct PDFZoomTools: View {
         guard validInput, let n = Int(input) else { return }
         handle.setScale(CGFloat(n) / 100)
         presented = false
-    }
-}
-
-struct PDFModePicker: View {
-    @ObservedObject var handle: PDFViewHandle
-    @Namespace private var selection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(PDFReadingMode.allCases) { mode in
-                let active = handle.mode == mode && handle.setting.manual == nil
-                Button { handle.choose(mode) } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: mode.icon).frame(width: 16)
-                        Text(mode.title)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10).frame(height: 30)
-                    .foregroundStyle(active ? LibraryPalette.pine : LibraryPalette.muted)
-                    .background {
-                        if active {
-                            Capsule().fill(LibraryPalette.selected)
-                                .matchedGeometryEffect(id: "reader-mode", in: selection)
-                        }
-                    }
-                    .contentShape(Capsule())
-                }.buttonStyle(.plain)
-                    .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-        .fixedSize()
-        .animation(reduceMotion ? nil : LibraryMotion.touch, value: handle.setting.manual == nil ? handle.mode : nil)
     }
 }
