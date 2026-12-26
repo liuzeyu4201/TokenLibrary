@@ -12,6 +12,8 @@ public struct PDFTextAnnotation: Codable, Equatable, Sendable {
     public var text: String
     public var pdfBlobId: String?
     public var placementState: String
+    /// Lines created by one highlight gesture. Existing ungrouped annotations remain independent.
+    public var highlightGroup: UUID?
 
     public init(id: String = UUID().uuidString.lowercased(), type: String, pageIndex: Int, x: Double, y: Double, width: Double, height: Double, color: String, text: String, pdfBlobId: String? = nil, placementState: String = "attached") {
         self.id = id
@@ -34,7 +36,7 @@ public struct PDFTextAnnotation: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, type, pageIndex, x, y, width, height, color, text, pdfBlobId, placementState
+        case id, type, pageIndex, x, y, width, height, color, text, pdfBlobId, placementState, highlightGroup
     }
 
     public init(from decoder: Decoder) throws {
@@ -46,6 +48,7 @@ public struct PDFTextAnnotation: Codable, Equatable, Sendable {
                   color: try c.decode(String.self, forKey: .color), text: try c.decode(String.self, forKey: .text),
                   pdfBlobId: try c.decodeIfPresent(String.self, forKey: .pdfBlobId),
                   placementState: try c.decodeIfPresent(String.self, forKey: .placementState) ?? "attached")
+        highlightGroup = try? c.decode(UUID.self, forKey: .highlightGroup)
     }
 }
 

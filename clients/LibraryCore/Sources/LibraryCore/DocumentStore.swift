@@ -384,11 +384,13 @@ public final class DocumentStore: @unchecked Sendable {
     }
 
     /// Changes when a row, its file path, or the queue changes. The shelf skips redraws when this is unchanged.
+    /// Edits such as delete and undo can share both a timestamp (seconds) and a pending operation.
     public func libraryRevisionStamp() throws -> String {
         try db.read { db in
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT COUNT(*) AS n,
                        COALESCE(MAX(updated_at),'') AS updated,
+                       COALESCE(SUM(local_generation),0) AS generations,
                        COALESCE(SUM(LENGTH(IFNULL(pdf_path,''))),0) AS paths,
                        (SELECT COUNT(*) FROM pending_operations WHERE state IN ('pending','awaiting_remote','needs_edit','conflict')) AS pending,
                        (SELECT COUNT(*) FROM sync_conflicts WHERE state='open' OR state LIKE 'resolving:%') AS conflicts
@@ -396,10 +398,11 @@ public final class DocumentStore: @unchecked Sendable {
                 """) else { return "0" }
             let count: Int64 = row["n"]
             let updated: String = row["updated"]
+            let generations: Int64 = row["generations"]
             let paths: Int64 = row["paths"]
             let pending: Int64 = row["pending"]
             let conflicts: Int64 = row["conflicts"]
-            return "\(count)|\(updated)|\(paths)|\(pending)|\(conflicts)"
+            return "\(count)|\(updated)|\(generations)|\(paths)|\(pending)|\(conflicts)"
         }
     }
 

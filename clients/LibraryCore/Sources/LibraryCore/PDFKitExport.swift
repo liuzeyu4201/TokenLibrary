@@ -91,6 +91,14 @@ public enum PDFExport {
     private static let identityKey = PDFAnnotationKey.name
     private static let identityPrefix = "tokenlibrary:"
 
+    /// Only live library overlays are editable. Names embedded in an imported PDF are not sufficient.
+    public static func managedID(of annotation: PDFAnnotation) -> String? {
+        guard annotation is PortableFreeTextAnnotation || annotation is ManagedHighlightAnnotation,
+              let name = annotation.value(forAnnotationKey: identityKey) as? String,
+              name.hasPrefix(identityPrefix) else { return nil }
+        return String(name.dropFirst(identityPrefix.count))
+    }
+
     /// Refresh our overlay without removing annotations in the original PDF.
     public static func replaceManaged(in doc: PDFDocument, annotations: [PDFTextAnnotation], currentPDFBlobId: String? = nil) {
         let visibleIDs = Set(annotations.filter { !$0.needsPlacementReview(for: currentPDFBlobId) }.map { identityPrefix + $0.id })

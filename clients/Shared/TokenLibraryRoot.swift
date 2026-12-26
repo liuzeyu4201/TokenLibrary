@@ -2023,6 +2023,13 @@ struct PDFReaderView: View {
     let store:DocumentStore
     @State private var pdfDoc: PDFDocument?
     @StateObject private var handle = PDFViewHandle()
+    @StateObject private var markPicker = PDFMarkPicker()
+    @State private var removal: RemovedMark?
+    private struct RemovedMark: Identifiable {
+        let id = UUID()
+        let source: UUID
+        let records: [PDFTextAnnotation]
+    }
     @State private var showFind = false
     @State private var focusedReading = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2095,6 +2102,7 @@ struct PDFReaderView: View {
                         hasSelection = !(view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                     }
                     .onChange(of:document.annotationsJSON) { _,_ in
+                        markPicker.dismiss()
                         if sourceIsCurrent,let pdfDoc { PDFExport.replaceManaged(in:pdfDoc,annotations:annotations,currentPDFBlobId:document.pdfBlobId) }
                     }
                     .onChange(of:document.catalog.readingPositions) { _,positions in
@@ -2127,6 +2135,11 @@ struct PDFReaderView: View {
             pdfCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
+                    if markPicker.pick != nil && sourceIsCurrent {
+                        PDFPickedMarkOverlay(picker: markPicker, records: annotations, blob: document?.pdfBlobId, remove: removeMark)
+                    }
+                }
+                .overlay {
                     if pdfDoc == nil && hint.isEmpty { ProgressView("正在打开 PDF…") }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -2143,10 +2156,23 @@ struct PDFReaderView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if hint.hasPrefix("已保存") {
+                    if let removal {
+                        HStack(spacing: 14) {
+                            Text(removal.records.first?.type == "highlight" ? "已删除高亮" : "已删除批注")
+                            Button("撤销") { restoreMark(removal) }.buttonStyle(.plain).fontWeight(.bold)
+                        }
+                        .font(.callout).foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .background(LibraryPalette.evergreen, in: Capsule()).padding(18)
+                        .task(id: removal.id) {
+                            try? await Task.sleep(for: .seconds(6))
+                            if !Task.isCancelled, self.removal?.id == removal.id { self.removal = nil }
+                        }
+                    } else if hint.hasPrefix("已保存") {
                         Text(hint).font(.callout).foregroundStyle(.white)
                             .padding(.horizontal,16).padding(.vertical,10)
                             .background(LibraryPalette.evergreen, in: Capsule()).padding(18)
+                            .opacity(markPicker.pick == nil ? 1 : 0)
                             .allowsHitTesting(false).transition(.opacity)
                             .task(id: hint) {
                                 try? await Task.sleep(for: .seconds(2.5))
@@ -2175,7 +2201,7 @@ struct PDFReaderView: View {
     private var pdfCanvas: PDFKitView {
         var canvas = PDFKitView(pdfDoc: $pdfDoc, handle: handle, initialPage: initialPage, onPageChange: { doc, index in
             if index != pageNumber - 1 { pageChanged(doc, index) }
-        }, onInstalled: installedPDF)
+        }, onInstalled: installedPDF, markPicker: markPicker)
         #if os(macOS)
         canvas.actions = readerActions
         #endif
@@ -2185,7 +2211,7 @@ struct PDFReaderView: View {
     private var readerActions: PDFReaderActions? {
         guard sourceIsCurrent, !commentPresented, !excerptPresented, !annotationsPresented, !inspectorPresented else { return nil }
         return PDFReaderActions(canMark: hasSelection && selectedPagesHaveOriginalText, focused: focusedReading,
-                                searching: focusedField == .search) { action, anchor in
+                                searching: focusedField == .search, removeMark: removeMark) { action, anchor in
             guard sourceIsCurrent else { return }
             (handle.view as? PDFLayoutView)?.dismissBar()
             switch action {
@@ -2390,6 +2416,8 @@ struct PDFReaderView: View {
     }
     func loadPDF() async {
         guard model.selectedId == documentId,store === model.store else { return }
+        markPicker.dismiss()
+        removal = nil
         handle.view?.clearSelection();searchMatches=[];matchIndex=0
         pendingSearch=false;pdfDoc=nil;originalTextIndex=nil;fileHash=nil;loadedSourceID="";hint="";pageInputError=nil
         guard let document,let path=document.pdfPath,let pdf=PDFDocument(url:URL(fileURLWithPath:path)),!pdf.isLocked,pdf.pageCount>0 else {
@@ -2479,10 +2507,7 @@ struct PDFReaderView: View {
         guard selectedPagesHaveOriginalText else { hint="当前选区没有原文件文字层，请使用文字备注。";return }
         let records=PDFAnnotator.highlight(in:view).map { item in var value=item;value.pdfBlobId=document.pdfBlobId;return value }
         guard !records.isEmpty else { hint="请先选中需要高亮的文字。扫描页可以使用文字备注。";return }
-        if model.savePDFAnnotations(document:document,store:store,base:annotations,proposed:annotations+records) {
-            view.clearSelection()
-            hint="已保存高亮，可在“管理批注”中修改或删除。"
-        }
+        insertMarks(records, in: document)
     }
     // Freeze page coordinates before the alert takes focus and PDFKit changes its selection.
     private func beginComment(at anchor: PDFTextAnnotation? = nil) {
@@ -2505,9 +2530,42 @@ struct PDFReaderView: View {
             record.text = text
             return record
         }
-        if model.savePDFAnnotations(document:document,store:store,base:annotations,proposed:annotations+records) {
+        insertMarks(records, in: document)
+    }
+    private func insertMarks(_ records: [PDFTextAnnotation], in document: LibraryDocument) {
+        let base = annotations
+        let additions = PDFMarkEdit.additions(records, to: base, blob: document.pdfBlobId)
+        if additions.insert.isEmpty {
+            if let id = additions.existing { markPicker.select([id]) }
+            return
+        }
+        if model.savePDFAnnotations(document: document, store: store, base: base, proposed: base + additions.insert) {
+            removal = nil
             handle.view?.clearSelection()
-            hint = "已保存批注。"
+            hint = records.first?.type == "highlight" ? "已保存高亮" : "已保存批注"
+        }
+    }
+    private func removeMark(_ id: String) {
+        guard sourceIsCurrent, let document, let pdfDoc, let source = readingState.source,
+              markPicker.pick?.document == ObjectIdentifier(pdfDoc), markPicker.pick?.id == id else { return }
+        let base = annotations
+        let removed = PDFMarkEdit.selected(id, in: base, blob: document.pdfBlobId)
+        guard !removed.isEmpty else { markPicker.dismiss(); return }
+        let ids = Set(removed.map(\.id))
+        if model.savePDFAnnotations(document: document, store: store, base: base, proposed: base.filter { !ids.contains($0.id) }) {
+            markPicker.dismiss()
+            hint = ""
+            removal = RemovedMark(source: source.instanceID, records: removed)
+        }
+    }
+    private func restoreMark(_ undo: RemovedMark) {
+        guard removal?.id == undo.id, sourceIsCurrent, let document, readingState.source?.instanceID == undo.source else { return }
+        let base = annotations
+        let ids = Set(base.map(\.id))
+        let missing = undo.records.filter { !ids.contains($0.id) }
+        if missing.isEmpty || model.savePDFAnnotations(document: document, store: store, base: base, proposed: base + missing) {
+            removal = nil
+            hint = "已保存，批注已恢复"
         }
     }
     func findText() {
@@ -2791,6 +2849,7 @@ struct PDFKitView: ViewRepresentable {
     var initialPage:Int = 0
     var onPageChange: (PDFDocument,Int) -> Void = { _,_ in }
     var onInstalled: (PDFDocument) -> Void = { _ in }
+    var markPicker: PDFMarkPicker?
     #if os(macOS)
     var actions: PDFReaderActions?
     #endif
@@ -2804,6 +2863,7 @@ struct PDFKitView: ViewRepresentable {
     #endif
     func make(_ context:Context) -> PDFView {
         let view=PDFLayoutView()
+        markPicker?.attach(to: view)
         view.onLayout={ [weak coordinator=context.coordinator,weak view] in
             guard let view else { return };coordinator?.layoutReady(view)
         }
@@ -2816,6 +2876,7 @@ struct PDFKitView: ViewRepresentable {
         view.pageBreakMargins = UIEdgeInsets(top: 5, left: 2, bottom: 5, right: 2)
         view.backgroundColor = UIColor(LibraryPalette.panel)
         #else
+        view.markPicker = markPicker
         view.pageBreakMargins = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         view.backgroundColor = NSColor(LibraryPalette.panel)
         #endif

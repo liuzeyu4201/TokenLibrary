@@ -38,6 +38,7 @@ struct PDFReaderActions {
     var canMark: Bool
     var focused: Bool
     var searching: Bool
+    var removeMark: ((String) -> Void)? = nil
     var perform: (PDFCommand, PDFTextAnnotation?) -> Void
 
     func enabled(_ action: PDFCommand) -> Bool {
@@ -138,6 +139,7 @@ private struct PDFSelectionBar: View {
 
 final class PDFLayoutView: PDFView {
     var onLayout: (() -> Void)?
+    weak var markPicker: PDFMarkPicker?
     var readerActions: PDFReaderActions? {
         didSet {
             if readerActions == nil || readerActions?.searching == true { dismissBar() }
@@ -219,7 +221,23 @@ final class PDFLayoutView: PDFView {
     private func invoke(_ action: PDFCommand, at anchor: PDFTextAnnotation? = nil) {
         guard let actions = readerActions, actions.enabled(action) else { return }
         dismissBar()
+        markPicker?.dismiss()
         actions.perform(action, anchor)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let pick = markPicker?.pick, let remove = readerActions?.removeMark,
+           window?.firstResponder === self,
+           event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty {
+            switch event.keyCode {
+            case 51, 117:
+                if !event.isARepeat { remove(pick.id) }
+                return
+            case 53: markPicker?.dismiss(); return
+            default: break
+            }
+        }
+        super.keyDown(with: event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -257,6 +275,7 @@ final class PDFLayoutView: PDFView {
             item.anchor = anchor
             menu.addItem(item)
         }
+        let ids = selected ? [] : markPicker?.hits(at: position) ?? []
         if selected {
             if actions.canMark { add(.highlight) }
             add(.comment)
@@ -266,7 +285,16 @@ final class PDFLayoutView: PDFView {
                 copy.target = self
                 copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
             }
+        } else if let picker = markPicker, let first = ids.first, actions.removeMark != nil {
+            if picker.pick.map({ !ids.contains($0.id) }) ?? true { picker.select(ids) }
+            let item = PDFMenuItem(title: "删除所选批注", action: #selector(choose(_:)), keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+            item.target = self
+            item.source = document
+            item.deletingID = picker.pick?.id ?? first
+            menu.addItem(item)
         } else {
+            markPicker?.dismiss()
             let anchor = PDFAnnotator.pointComment(on: page, in: document, at: point)
             add(.comment, title: "在此添加批注…", anchor: anchor)
         }
@@ -283,12 +311,14 @@ final class PDFLayoutView: PDFView {
     }
 
     @objc private func choose(_ item: PDFMenuItem) {
-        guard let command = item.command, let source = item.source, document === source else { return }
-        invoke(command, at: item.anchor)
+        guard let source = item.source, document === source else { return }
+        if let id = item.deletingID, markPicker?.pick?.id == id { readerActions?.removeMark?(id) }
+        else if let command = item.command { invoke(command, at: item.anchor) }
     }
 }
 
 private final class PDFMenuItem: NSMenuItem {
+    var deletingID: String?
     var command: PDFCommand?
     weak var source: PDFDocument?
     var anchor: PDFTextAnnotation?

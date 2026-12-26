@@ -238,6 +238,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(try other.pending().isEmpty)
     }
 
+    func testRapidPDFDeleteAndUndoRefreshTheReaderOnEverySave() throws {
+        let f = try Fixture(); defer { f.clean() }
+        let model = f.model
+        let book = try seed(model, kind: .pdf, name: "paper.pdf", path: "/isolated/original.pdf", blob: "book")
+        let highlight = PDFTextAnnotation(type: "highlight", pageIndex: 0, x: 20, y: 90, width: 80, height: 14,
+                                          color: "#FFE08A", text: "quote", pdfBlobId: "book")
+        var base: [PDFTextAnnotation] = []
+        for proposed in [[highlight], [], [highlight], [], [highlight]] {
+            XCTAssertTrue(model.savePDFAnnotations(document: book, store: model.store, base: base, proposed: proposed))
+            let visible = try XCTUnwrap(model.documents.first { $0.id == book.id })
+            XCTAssertEqual(try JSONDecoder().decode([PDFTextAnnotation].self, from: Data(visible.annotationsJSON.utf8)), proposed)
+            XCTAssertEqual(visible.localGeneration, try model.store.loadDocument(id: book.id)?.localGeneration)
+            base = proposed
+        }
+    }
+
     func testOldWorkspacePDFSaveUsesCapturedStoreAndRejectedStaleFilePreservesDraft() throws {
         let f = try Fixture(); defer { f.clean() }
         let original = try seed(f.model, kind: .pdf, name: "paper.pdf", path: "/isolated/original.pdf", blob: "old-blob")

@@ -148,7 +148,7 @@ extension LibraryDocument {
             let annotations = ((try? JSONValue.parse(annotationsJSON))?.array ?? []).map { value -> JSONValue in
                 guard var item = value.object else { return value }
                 if item["geometry"] == nil {
-                    item["geometry"] = .object(Dictionary(uniqueKeysWithValues: ["x", "y", "width", "height"].compactMap { key in item[key].map { (key, $0) } }))
+                    item["geometry"] = .object(Dictionary(uniqueKeysWithValues: ["x", "y", "width", "height", "highlightGroup"].compactMap { key in item[key].map { (key, $0) } }))
                 }
                 item["placementState"] = item["placementState"] ?? .string("attached")
                 return .object(item)
