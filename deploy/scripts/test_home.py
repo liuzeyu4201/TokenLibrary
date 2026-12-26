@@ -106,9 +106,9 @@ class HomeNetworkTests(unittest.TestCase):
         self.assertIn("api/v1/(ai|", conf)
         self.assertIn("|trash|", conf)
         routes = re.compile(next(line.split()[2] for line in conf.splitlines() if "location ~ " in line))
-        for route in ("sources", "sources/id/search", "external-downloads", "external-downloads/id/retry"):
+        for route in ("sync/people", "sources", "sources/id/search", "external-downloads", "external-downloads/id/retry"):
             self.assertRegex("/api/v1/" + route, routes)
-        for route in ("sources-private", "external-downloads2", "imports/meta", "test/backup/run"):
+        for route in ("people", "sync-private/people", "sources-private", "external-downloads2", "imports/meta", "test/backup/run"):
             self.assertNotRegex("/api/v1/" + route, routes)
         self.assertNotIn("imports", conf)
         self.assertNotIn("test", conf)

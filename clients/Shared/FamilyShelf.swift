@@ -46,6 +46,7 @@ struct ShelfIndex: Sendable {
     var books: [ShelfItem] = []
     var topics: [ShelfItem] = []
     var notes: [ShelfItem] = []
+    var notebook = NotebookIndex()
     var reading: [ShelfItem] = []
     var wanted: [ShelfItem] = []
     var finished: [ShelfItem] = []
@@ -64,12 +65,13 @@ struct ShelfIndex: Sendable {
         case .archived: archived
         case .inbox: inbox
         case .topic(let id):
-            items.values.filter { !$0.metadata.archived && $0.document.kind != .folder && $0.metadata.topicIDs.contains(id) }
+            items.values.filter { notebook.homes[$0.id]?.kind != .book && !$0.metadata.archived && $0.document.kind != .folder && $0.metadata.topicIDs.contains(id) }
                 .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         }
     }
 
     init(_ documents: [LibraryDocument] = [], roots: [String] = ["root"]) {
+        notebook = NotebookIndex(documents)
         for doc in documents where doc.state == "active" && !doc.parentId.isEmpty {
             if Task.isCancelled { return }
             let item = ShelfItem(doc)
@@ -83,7 +85,10 @@ struct ShelfIndex: Sendable {
                 if m.category == .topic { topics.append(item) }
                 continue
             }
-            if doc.kind == .md { notes.append(item) }
+            if doc.kind == .md {
+                guard notebook.standalone.contains(doc.id) else { continue }
+                notes.append(item)
+            }
             if m.inbox { inbox.append(item) }
             guard doc.kind.isBookFile || m.category == .book || m.category == .paper else { continue }
             books.append(item)
@@ -93,6 +98,7 @@ struct ShelfIndex: Sendable {
             if m.readingStatus == .toRead && m.wantToRead == true { wanted.append(item) }
         }
         tree = FolderIndex(documents, roots: roots, metadata: items)
+        notes.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
         books.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
         reading.sort { ($0.position?.updatedAt ?? .distantPast) > ($1.position?.updatedAt ?? .distantPast) }
         topics.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -207,7 +213,7 @@ enum ShelfFilter: Hashable {
 }
 
 enum ShelfTab: CaseIterable {
-    case books, folders, notes, discover
+    case books, folders, notes, discover, people
 
     var label: (String, String) {
         switch self {
@@ -215,6 +221,7 @@ enum ShelfTab: CaseIterable {
         case .folders: ("文件夹", "folder")
         case .notes: ("笔记", "square.and.pencil")
         case .discover: ("找书", "building.columns")
+        case .people: ("人物", "person.2")
         }
     }
     @MainActor func destination(in model: AppModel) -> String {
@@ -223,6 +230,9 @@ enum ShelfTab: CaseIterable {
 }
 
 struct FamilyShelf<Add: View, Actions: View>: View {
+    @EnvironmentObject private var people: PeopleController
+    @State private var peopleQuery = ""
+    private var visibleTabs: [ShelfTab] { ShelfTab.allCases.filter { $0 != .people || people.authorized } }
     @ObservedObject var model: AppModel
     @ObservedObject var acquisition: ExternalAcquisitionStore
     let active: Bool
@@ -250,6 +260,20 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     @State private var downloads: Set<String> = []
     @State private var locatedID: String?
     @State private var creatingFolder = false
+    @State private var noteFolder: String?
+    @State private var noteAction: NotebookAction?
+    private var noteHome: NoteHome {
+        guard let id = noteFolder, index.notebook.directories[id] != nil else { return .unfiled }
+        return .folder(id)
+    }
+    private func notebookRoot(_ action: NotebookAction) -> String {
+        switch action {
+        case .attach(let doc), .move(let doc), .rename(let doc): return model.rootFor(doc.parentId)
+        case .create(let home, _):
+            if let id = home.id, let doc = index.items[id]?.document { return model.rootFor(doc.parentId) }
+            return model.rootFor(model.currentFolder)
+        }
+    }
     @State private var folderDraft = ""
     @State private var discoverParentID: String?
 
@@ -277,7 +301,13 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 VStack(spacing: 0) {
                     header(small: small, width: width).padding(.horizontal, inset)
                     Group {
-                        if let revision, route == .folders || hasQuery {
+                        if let revision, route != .notes && (route == .folders || hasQuery) {
+                            if hasQuery && people.unlocked && route != .folders {
+                                PeopleSearchRows(query: model.query) { id in
+                                    navigate(.people)
+                                    people.selected = id
+                                }.padding(.horizontal, inset)
+                            }
                             FolderBrowser(model: model, index: index, revision: revision,
                                           width: width - 2 * inset, inset: inset,
                                           fromFolder: route == .folders, locatedID: $locatedID,
@@ -321,17 +351,29 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             revision = current
             if case .topic(let id) = filter, !snapshot.topics.contains(where: { $0.id == id }) { filter = .all }
         }
+        .onChange(of: people.authorized) { if !people.authorized && route == .people { navigate(.books) } }
+        .onChange(of: people.unlocked) { if !people.unlocked { peopleQuery = ""; people.selected = nil } }
         .onChange(of: active) { if !active { focused = false } }
         #if os(macOS)
         .focusedSceneValue(\.activeShelf, active && details == nil && !creatingFolder && !newTopic && !advanced && !choosingFolder
-            ? ShelfActions(navigate: navigate, search: {
+            ? ShelfActions(peopleEnabled: people.authorized, navigate: navigate, search: {
                 searching = true
                 focused = true
             }, newFolder: {
-                folderDraft = ""
-                creatingFolder = true
-            }, newNote: { model.newNote(in: parent) }) : nil)
+                if route == .notes { noteAction = .create(noteHome, directory: true) }
+                else { folderDraft = ""; creatingFolder = true }
+            }, newNote: { noteAction = .create(route == .notes ? noteHome : .unfiled, directory: false) }) : nil)
         #endif
+        .sheet(item: $noteAction) { request in
+            NotebookSheet(action: request, documents: model.documents, store: model.store, root: notebookRoot(request)) { doc, created in
+                model.catalogChanged()
+                if created {
+                    model.query = ""
+                    if doc.isNoteDirectory { noteFolder = doc.id }
+                    else { model.openDocument(doc) }
+                }
+            }
+        }
         .sheet(isPresented: $choosingFolder) { destinationPicker }
         .sheet(isPresented: $advanced) {
             CatalogFilterSheet(initial: custom ?? CatalogViewFilters(), initialSort: sort,
@@ -367,7 +409,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             NavigationStack {
                 CatalogInspectorView(document: item.document, documents: model.documents, store: model.store,
                                      onChange: model.catalogChanged, onOpen: model.openDocument,
-                                     onOpenSource: model.openSource, currentDeviceID: model.deviceId)
+                                     onOpenSource: model.openSource, currentDeviceID: model.deviceId, onEPUBSource: model.openEPUBSource)
             }.frame(minWidth: 320, idealWidth: 520, minHeight: 430, idealHeight: 610)
         }
     }
@@ -420,6 +462,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
         if !model.query.isEmpty { model.query = "" }
         focused = false
         searching = false
+        peopleQuery = ""
         route = destination
     }
 
@@ -450,7 +493,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8).padding(.vertical, 26)
             ScrollView {
                 VStack(spacing: 3) {
-                    ForEach(ShelfTab.allCases, id: \.self) { row($0) }
+                    ForEach(visibleTabs, id: \.self) { row($0) }
                 }
                 .animation(reduced ? nil : LibraryMotion.turn, value: route)
             }
@@ -501,7 +544,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            ForEach(ShelfTab.allCases, id: \.self) { tab($0) }
+            ForEach(visibleTabs, id: \.self) { tab($0) }
         }
         .padding(.vertical, 8)
         .overlay(alignment: .top) { Divider() }
@@ -535,11 +578,11 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass")
-            TextField("搜书名、作者、文件夹或正文", text: $model.query)
+            TextField(route == .people ? "搜人名、城市或聊过的事" : route == .notes ? "搜笔记或文件夹" : "搜书名、作者、文件夹或正文", text: route == .people ? $peopleQuery : $model.query)
                 .textFieldStyle(.plain).focused($focused)
                 .foregroundStyle(LibraryPalette.ink).autocorrectionDisabled()
             if model.searching { ProgressView().controlSize(.small) }
-            if !model.query.isEmpty || searching {
+            if !model.query.isEmpty || !peopleQuery.isEmpty || searching {
                 Button { navigate(route) } label: {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 36)
                 }.accessibilityLabel("关闭搜索")
@@ -559,17 +602,26 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 .strokeBorder(LibraryPalette.pine.opacity(focused ? 0.55 : 0), lineWidth: 1)
                 .allowsHitTesting(false)
         }
+        .modifier(PersonalPrivacy())
         .scaleEffect(focused && !reduced ? 1.025 : 1, anchor: .trailing)
         .animation(reduced ? nil : LibraryMotion.touch, value: focused)
     }
 
     private func addButton(small: Bool) -> some View {
         Menu {
+            if route == .notes {
+                Button("新建笔记") { noteAction = .create(noteHome, directory: false) }
+                Button("新建笔记文件夹") { noteAction = .create(noteHome, directory: true) }
+            } else {
             Button("添加到「\(destinationPath)」· 更改位置…") { destinationQuery = ""; choosingFolder = true }
             Divider()
             add(parent)
             Button("从外置书源拉取…") { discoverParentID = parent; navigate(.discover) }
             Button("新建文件夹") { folderDraft = ""; creatingFolder = true }
+            Divider()
+            Button("新建独立笔记") { noteAction = .create(.unfiled, directory: false) }
+            if people.unlocked { Button("记一笔人物往来") { navigate(.people); people.presentingCapture = true } }
+            }
         } label: {
             HStack {
                 Image(systemName: "plus")
@@ -609,7 +661,13 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     } else {
                         searchField.frame(width: min(272, width * 0.31))
                     }
-                    addButton(small: small)
+                    if route == .people {
+                        Button { people.presentingCapture = true } label: {
+                            HStack { Image(systemName: "plus"); if !small { Text("记一笔") } }
+                                .frame(width: small ? 44 : 96, height: 44)
+                                .foregroundStyle(.white).background(LibraryPalette.evergreen, in: RoundedRectangle(cornerRadius: small ? 22 : 10))
+                        }.accessibilityLabel("记一笔").disabled(!people.unlocked)
+                    } else { addButton(small: small) }
                 }
             }
         }
@@ -644,7 +702,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
 
     private var advancedRequest: CatalogWorkspaceSearchRequest? {
         guard let custom, route == .books, active, revision == model.shelfRevision else { return nil }
-        return CatalogWorkspaceSearchRequest(workspacePath: model.store.root.path, documents: model.documents,
+        return CatalogWorkspaceSearchRequest(workspacePath: model.store.root.path, documents: model.documents.filter { index.notebook.homes[$0.id]?.kind != .book && !$0.isNoteDirectory },
             query: custom.query(section: custom.section, text: "", topicID: nil), sort: sort)
     }
 
@@ -675,11 +733,13 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 },
                 onOpenSettings: settings
             )
+        } else if route == .people {
+            PeopleBrowser(query: peopleQuery, wide: width > 720)
         } else if revision == nil {
             ProgressView().padding(.top, 60)
         } else if route == .notes {
-            if index.notes.isEmpty { emptyShelf }
-            else { LazyVStack(spacing: 10) { ForEach(index.notes) { line($0) } } }
+            NotebookBrowser(model: model, shelf: index, wide: width >= 660, folder: $noteFolder,
+                            action: $noteAction, inspect: { details = $0 })
         } else {
             let request = advancedRequest
             let items = custom == nil ? index.results(for: filter) : (filtered ?? [])
@@ -847,7 +907,10 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             } else if item.metadata.archived || filter == .inbox || item.metadata.category == .book || item.metadata.category == .paper {
                 Button("笔记详情") { details = item }
             }
-            if (hasQuery || route != .folders) && index.tree.root(of: doc.parentId) != nil {
+            if doc.kind == .md && !doc.catalog.archived {
+                Button("移到笔记文件夹或书中") { noteAction = .move(doc) }
+            }
+            if !doc.isNotebookItem && (hasQuery || route != .folders) && index.tree.root(of: doc.parentId) != nil {
                 Button("在文件夹中显示") { locate(item) }
             }
             if doc.kind.isBookFile && !item.available && model.client != nil && !model.isLocalWorkspace {

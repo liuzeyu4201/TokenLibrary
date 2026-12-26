@@ -8,14 +8,14 @@ private enum ReadingPaper: String, CaseIterable {
         case .light: .white
         case .warm: Color(red: 0.986, green: 0.964, blue: 0.907)
         case .sage: Color(red: 0.887, green: 0.933, blue: 0.887)
-        case .dark: Color(red: 0.092, green: 0.122, blue: 0.118)
+        case .dark: Color(red: 0.055, green: 0.093, blue: 0.17)
         }
     }
     var ink: Color {
-        self == .dark ? Color(red: 0.86, green: 0.85, blue: 0.79) : Color(red: 0.16, green: 0.18, blue: 0.16)
+        self == .dark ? Color(red: 0.84, green: 0.88, blue: 0.96) : Color(red: 0.10, green: 0.15, blue: 0.23)
     }
     var accent: Color {
-        self == .dark ? Color(red: 0.55, green: 0.82, blue: 0.69) : LibraryPalette.evergreen
+        self == .dark ? Color(red: 0.64, green: 0.77, blue: 1) : LibraryPalette.evergreen
     }
 }
 
@@ -48,7 +48,7 @@ struct EPUBReader: View {
     let document: LibraryDocument
     let model: AppModel
     let store: DocumentStore
-    @AppStorage("epub.paper") private var paper = ReadingPaper.warm
+    @AppStorage("epub.paper") private var paper = ReadingPaper.light
     @AppStorage("epub.size") private var size = 20.0
     @AppStorage("epub.leading") private var leading = 0.64
     @AppStorage("epub.serif") private var serif = true
@@ -67,6 +67,7 @@ struct EPUBReader: View {
     }
     @State private var failure: String?
     @State private var pending: Save?
+    @State private var previewingSource = false
     @State private var showingContents = false
     @State private var settings = false
     @State private var filter = ""
@@ -121,6 +122,15 @@ struct EPUBReader: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                PeopleHintButton(document: document) {
+                    guard let chapter else { return chapterTitle }
+                    let start = max(0,(block ?? 0) - 2)
+                    return chapterTitle + " " + chapter.blocks.dropFirst(start).prefix(14).map(\.text).joined(separator: " ")
+                }
+            }
+        }
         .task { await open() }
         .task(id: target) { if let target, let book { await load(target, from: book) } }
         .onChange(of: block) { _, _ in remember() }
@@ -193,7 +203,7 @@ struct EPUBReader: View {
             }
             HStack { Text("行距"); Slider(value: $leading, in: 0.2...1.2, step: 0.05).accessibilityLabel("行距") }
             HStack { Text("行宽"); Slider(value: $measure, in: 14...44, step: 1).accessibilityLabel("行宽") }
-            Button("恢复默认排版") { size = 20; leading = 0.64; serif = true; measure = 32; paper = .warm }
+            Button("恢复默认排版") { size = 20; leading = 0.64; serif = true; measure = 32; paper = .light }
         }
         .foregroundStyle(.primary).tint(LibraryPalette.pine)
         .padding(24)
@@ -214,6 +224,9 @@ struct EPUBReader: View {
                                 EPUBIllustration(book: book, path: image, alt: part.text)
                             } else {
                                 paragraph(part)
+                                    .contextMenu {
+                                        Button("摘录并写随书笔记") { excerpt(part, block: i, chapter: chapter, book: book) }
+                                    }
                             }
                         }
                         // Keep the paragraph crossing the top reading margin, even on
@@ -331,6 +344,15 @@ struct EPUBReader: View {
             }.value
             try Task.checkCancellation()
             if let expected = document.catalog.originalFileHash, expected != hash { throw TransferError.hashMismatch }
+            if let excerpt = model.epubPreview, excerpt.sourceID == document.id, let location = excerpt.epub {
+                guard excerpt.fileHash == hash, let index = volume.sections.firstIndex(where: { $0.path == location.path }),
+                      location.block >= 0 && location.block < location.blockCount else { throw TransferError.hashMismatch }
+                previewingSource = true
+                fileHash = hash
+                book = volume
+                target = Target(section: index, block: location.block)
+                return
+            }
             let last = document.catalog.readingPositions.filter { $0.fileHash == hash && $0.epub != nil }
                 .max { $0.updatedAt < $1.updatedAt }
             let index = last.flatMap { position in
@@ -361,6 +383,11 @@ struct EPUBReader: View {
             let data = try await volume.chapter(destination.section)
             try Task.checkCancellation()
             guard target == destination else { return }
+            if previewingSource, let excerpt = model.epubPreview, let location = excerpt.epub,
+               volume.sections[destination.section].path == location.path, destination.block == location.block {
+                guard data.blocks.count == location.blockCount, data.blocks.indices.contains(location.block),
+                      data.blocks[location.block].text == excerpt.quote else { throw TransferError.hashMismatch }
+            }
             let offset = destination.fragment.flatMap { data.anchors[$0] } ?? destination.block
             let initial = min(max(0, offset), data.blocks.count - 1)
             block = initial
@@ -390,8 +417,18 @@ struct EPUBReader: View {
         } catch { if store === model.store { model.reportLocal("标为已读", error: error) } }
     }
 
+    private func excerpt(_ part: EPUBBlock, block index: Int, chapter: EPUBChapter, book: EPUBBook) {
+        guard book.sections.indices.contains(section), !fileHash.isEmpty, store === model.store else { return }
+        let anchor = EPUBLocation(path: book.sections[section].path, block: index, blockCount: chapter.blocks.count)
+        do {
+            let note = try store.createCatalogNote(sourceID: document.id, quote: part.text, fileHash: fileHash, insideBook: true, epub: anchor)
+            model.catalogChanged()
+            model.openDocument(note)
+        } catch { model.reportLocal("保存摘录", error: error) }
+    }
+
     private func save() {
-        guard let write = pending, let blob = document.originalBlobID, !fileHash.isEmpty else { return }
+        guard !previewingSource, let write = pending, let blob = document.originalBlobID, !fileHash.isEmpty else { return }
         pending = nil
         do {
             try store.recordEPUBPosition(id: document.id, deviceID: model.deviceId, blobID: blob,

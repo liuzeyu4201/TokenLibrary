@@ -84,6 +84,7 @@ func newEngine(cfg config.Config, s *store.Store, j *jobs.Runner, startWorkers b
 	v1.POST("/auth/login", sv.login)
 	v1.POST("/auth/logout", sv.requireSession, sv.logout)
 	v1.GET("/meta", sv.requireSession, sv.meta)
+	v1.POST("/sync/people", sv.requireSession, sv.writeGuard, sv.people)
 	v1.GET("/sync/changes", sv.requireSession, sv.changes)
 	v1.POST("/sync/snapshots", sv.requireSession, sv.writeGuard, sv.createSnapshot)
 	v1.GET("/sync/snapshots/:id", sv.requireSession, sv.getSnapshot)

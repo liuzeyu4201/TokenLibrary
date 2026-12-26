@@ -127,5 +127,27 @@ func (s *Store) ensureFeatures(ctx context.Context) error {
 	`); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(ctx, `
+        CREATE TABLE IF NOT EXISTS personal_spaces (
+            id UUID PRIMARY KEY, library_id UUID NOT NULL REFERENCES libraries(id),
+            epoch UUID NOT NULL, seq BIGINT NOT NULL DEFAULT 0,
+            invitation BYTEA, expires_at TIMESTAMPTZ
+        );
+        CREATE TABLE IF NOT EXISTS personal_devices (
+            space UUID NOT NULL REFERENCES personal_spaces(id) ON DELETE CASCADE,
+            device UUID NOT NULL, credential BYTEA NOT NULL, revoked BOOLEAN NOT NULL DEFAULT false,
+            PRIMARY KEY(space, device)
+        );
+        CREATE TABLE IF NOT EXISTS personal_changes (
+            space UUID NOT NULL REFERENCES personal_spaces(id) ON DELETE CASCADE,
+            seq BIGINT NOT NULL, operation UUID NOT NULL, sealed BYTEA NOT NULL,
+            PRIMARY KEY(space, seq), UNIQUE(space, operation)
+        );
+        ALTER TABLE personal_spaces ADD COLUMN IF NOT EXISTS wrapped BYTEA;
+        ALTER TABLE personal_devices ADD COLUMN IF NOT EXISTS wrapped BYTEA;
+        INSERT INTO app_migrations(version) VALUES ('v7-personal-spaces') ON CONFLICT DO NOTHING;
+    `); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

@@ -1,6 +1,6 @@
 # 把人物能力接入 TokenLibrary
 
-2026-12-26 · 状态为建议 · [产品与原型](../product/people.md) · [预览走查](../testing/people-preview.md)
+2026-12-26 · 原生开发与验证中 · [产品与原型](../product/people.md) · [预览走查](../testing/people-preview.md)
 
 设计基线为 TokenLibrary `a8ad898` 与 TokenConnection `945b954`。本次在 TokenLibrary 的 `feature/library-people` 上先确定产品和隐私方案。随后所有实现、回归和验收继续使用此分支，过完验收再整体合入主线。TC 现存数据全部是测试记录。**从空人物库开始，不导入、不连接、不清空 TC 数据库。** 现有书库及其同步队列原样保留。
 
@@ -88,7 +88,7 @@
 
 ## 一条分支的交付顺序
 
-每一行都是同一分支上的检查点。只有设计与演示属于本轮，后面的工作尚未实施。
+以下是同一分支上的验收目标。当前已实现的能力、验证范围和未关闭项见[原生验证记录](../testing/people-native.md)。
 
 | 顺序 | 可验收成果 | 通过条件 |
 | --- | --- | --- |

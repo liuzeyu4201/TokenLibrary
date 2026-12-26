@@ -1,0 +1,8 @@
+Offline city coordinates and aliases
+
+Adapted from the TokenConnection city list (src/lib/geo/cities.ts, 2026-09-28).
+GeoNames cities15000, https://download.geonames.org/export/dump/
+Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
+The original project added Chinese aliases and some cities and rounded geographic
+coordinates. This subset omits province centroids and unneeded fields, and adds
+the English names to each city's searchable aliases. No personal data is included.

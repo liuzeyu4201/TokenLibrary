@@ -11,7 +11,7 @@ final class FamilyShelfTests: XCTestCase {
     }
 
     func testThreeDestinationsKeepUnclassifiedFilesAndSeparatePlainNotes() throws {
-        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找书"])
+        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找书", "人物"])
         var recent = CatalogMetadata()
         recent.importedAt = Date(timeIntervalSince1970: 40)
         recent.inbox = true
@@ -24,6 +24,86 @@ final class FamilyShelfTests: XCTestCase {
         XCTAssertEqual(Set(index.results(for: .topic("topic")).map(\.id)), ["new", "journal"])
         XCTAssertEqual(Set(index.results(for: .inbox).map(\.id)), ["new", "journal"])
         XCTAssertNil(index.resume)
+    }
+
+    @MainActor func testLockAndWorkspaceSwitchClearPrivatePresentationAndConsent() async throws {
+        let controller = PeopleController()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        controller.configure(root:directory,client:nil,local:true)
+        XCTAssertFalse(controller.authorized)
+        XCTAssertFalse(controller.allowExternal)
+        for switching in [false,true] {
+            controller.selected = UUID()
+            controller.presentingCapture = true
+            controller.allowExternal = true
+            controller.invitation = "synthetic"
+            controller.message = "synthetic"
+            if switching {
+                controller.configure(root:directory.appendingPathComponent("another"),client:nil,local:true)
+            } else { controller.lock() }
+            XCTAssertNil(controller.selected)
+            XCTAssertNil(controller.invitation)
+            XCTAssertNil(controller.message)
+            XCTAssertFalse(controller.allowExternal)
+            XCTAssertFalse(controller.presentingCapture)
+            XCTAssertFalse(controller.unlocked)
+            XCTAssertTrue(controller.library.items.isEmpty)
+            XCTAssertFalse(controller.save([PersonalItem(.person,title:"不能写入")]))
+        }
+    }
+
+    @MainActor func testMovedNoteReturnsFromEPUBPreviewWithoutChangingProgress() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:root.lastPathComponent))
+        defer { try? FileManager.default.removeItem(at:root); defaults.removePersistentDomain(forName:root.lastPathComponent) }
+        let model = try AppModel(directory:root,preferences:defaults,restoreSavedSession:false,homeServer:nil,homeLogin:nil)
+        var metadata = CatalogMetadata(category:.book)
+        metadata.originalFileHash = "fixture-version"
+        var saved = CatalogReadingPosition(deviceID:"desktop",pageIndex:1,totalPages:3,fileHash:"fixture-version")
+        saved.epub = EPUBLocation(path:"two.xhtml",block:3,blockCount:6)
+        metadata.readingPositions = [saved]
+        var source = try book("test",metadata)
+        source.kind = .epub
+        source.name = "山间来信.epub"
+        source = try model.store.createDocument(source)
+        let location = EPUBLocation(path:"one.xhtml",block:2,blockCount:4)
+        let note = try model.store.createCatalogNote(sourceID:source.id,quote:"摘录",fileHash:"fixture-version",insideBook:true,epub:location)
+        let moved = try model.store.placeNoteItem(id:note.id,in:.unfiled)
+        model.reload()
+        model.openDocument(moved)
+        model.openEPUBSource(source,excerpt:try XCTUnwrap(moved.catalog.excerpts.first))
+        XCTAssertEqual(model.epubPreview?.epub,location)
+        XCTAssertEqual(model.sourceReturnNote?.id,moved.id)
+        model.returnToReadingNote()
+        XCTAssertNil(model.epubPreview)
+        XCTAssertEqual(model.selectedId,moved.id)
+        XCTAssertEqual(try model.store.loadDocument(id:source.id)?.catalog.readingPositions.first?.epub,saved.epub)
+    }
+
+    func testNotebookTreeAndBookBoundaries() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try DocumentStore(directory:dir)
+        let source = try store.createDocument(book("source"))
+        let other = try store.createDocument(book("other"))
+        let folder = try store.createNotebookItem(title:"田野记录",directory:true,rootID:"root")
+        let regular = try store.createNotebookItem(title:"声音采集",home:.folder(folder.id),rootID:"root")
+        let note = try store.createNotebookItem(title:"木桥的回声",home:.book(source.id),rootID:"root")
+        let docs = try store.listDocuments()
+        let index = ShelfIndex(docs)
+        XCTAssertEqual(index.notes.map(\.id),[regular.id])
+        XCTAssertNil(index.tree.folders[folder.id])
+        XCTAssertFalse(index.tree.descendants(of:"root").contains(regular.id))
+        XCTAssertFalse(index.tree.descendants(of:"root").contains(note.id))
+        let inventory = try store.legacyLibraryInventory()
+        for book in [source,other] {
+            let candidates = CatalogDocumentSelection.candidates(in: docs, source:book, purpose:.excerptNote, inventory: inventory)
+            XCTAssertEqual(candidates.contains { $0.id == note.id },book.id == source.id)
+            XCTAssertTrue(candidates.contains { $0.id == regular.id })
+        }
+        let listing = DirectoryListing(index:index,location:"root",sort:.name,filter:.all,query:"木桥",local:false,
+                                       hits:try store.searchDetails(query:"木桥"),unresolved:[])
+        XCTAssertTrue(listing.matches.isEmpty)
     }
 
     func testEPUBHasItsOwnFilterAndResumesBySectionAndParagraph() throws {

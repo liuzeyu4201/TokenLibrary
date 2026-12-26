@@ -48,7 +48,7 @@ extension DocumentStore {
                     guard virtualRoots.contains(cursor) else { throw StructureEditError.invalidFolder }
                     break
                 }
-                guard parent.kind == .folder, parent.state == "active" else { throw StructureEditError.invalidFolder }
+                guard !parent.isNoteDirectory, parent.kind == .folder, parent.state == "active" else { throw StructureEditError.invalidFolder }
                 guard !parent.isCatalogTopic else { throw StructureEditError.topicDestination }
                 guard !(try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM remote_tombstones WHERE id=?)", arguments: [parent.id]) ?? false) else { throw StructureEditError.invalidFolder }
                 if parent.parentId.isEmpty { break }
@@ -84,11 +84,12 @@ extension DocumentStore {
             guard var doc = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]).map(mapDoc) else { throw StoreError.notFound }
             try requireEditableStructure(doc, db: db)
             guard !doc.parentId.isEmpty else { throw StructureEditError.rootProtected }
+            guard !doc.isNotebookItem else { throw StructureEditError.invalidFolder }
             guard id != parentId else { throw StructureEditError.cycle }
             let all = try Row.fetchAll(db, sql: "SELECT * FROM working_documents").map(mapDoc)
             let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
             if let target = byID[parentId] {
-                guard target.kind == .folder, target.state == "active" else { throw StructureEditError.invalidFolder }
+                guard !target.isNoteDirectory, target.kind == .folder, target.state == "active" else { throw StructureEditError.invalidFolder }
                 guard !target.isCatalogTopic else { throw StructureEditError.topicDestination }
             } else if !(try trustedVirtualRootIDs(db: db)).contains(parentId) { throw StructureEditError.invalidFolder }
             guard let sourceRoot = try hierarchyRootID(for: id, documents: all, db: db),

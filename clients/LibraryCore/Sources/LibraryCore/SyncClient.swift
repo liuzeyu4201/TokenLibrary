@@ -222,13 +222,13 @@ public final class SyncClient: @unchecked Sendable {
 
     func send(_ req: URLRequest, retry: Bool) async throws -> Data { try await perform(req, retry: retry).0 }
 
-    func perform(_ req: URLRequest, retry: Bool) async throws -> (Data, HTTPURLResponse) {
+    func perform(_ req: URLRequest, retry: Bool, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, HTTPURLResponse) {
         var attempt = 0
         while true {
             try Task.checkCancellation()
             attempt += 1
             do {
-                let (data, resp) = try await session.data(for: req)
+                let (data, resp) = try await session.data(for: req, delegate: delegate)
                 try Task.checkCancellation()
                 guard let http = resp as? HTTPURLResponse else { throw SyncFailure.invalidResponse }
                 guard (200..<300).contains(http.statusCode) else {

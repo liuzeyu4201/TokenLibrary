@@ -96,6 +96,14 @@ extension DocumentStore {
             if !replacements.isEmpty { copy.markdown = try parsed.replacingDestinations(replacements) }
             copy.assetsJSON = try JSONValue.array(attachments.map(\.json)).jsonString()
             if var metadata = try JSONValue.parse(copy.metadataJSON).object {
+                if var home = metadata["noteHome"]?.object, let target = home["id"]?.string {
+                    if let copied = mapping[target] {
+                        home["id"] = .string(copied)
+                        metadata["noteHome"] = .object(home)
+                    } else {
+                        metadata["noteHome"] = .object(["kind": .string("unfiled")])
+                    }
+                }
                 for key in ["topicIDs", "sourceIDs", "relatedIDs"] {
                     if let values = metadata[key]?.array { metadata[key] = .array(values.map { value in value.string.flatMap { mapping[$0] }.map(JSONValue.string) ?? value }) }
                 }

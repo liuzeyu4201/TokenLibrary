@@ -67,6 +67,7 @@ public struct CatalogExcerpt: Codable, Equatable, Sendable, Identifiable {
     public var comment: String
     public var pageIndex: Int?
     public var fileHash: String?
+    public var epub: EPUBLocation?
     public var annotationID: String?
     public var createdAt: Date
     public init(id: String = UUID().uuidString.lowercased(), sourceID: String, sourceTitle: String, quote: String, comment: String = "", pageIndex: Int? = nil, fileHash: String? = nil, annotationID: String? = nil, createdAt: Date = Date()) {
@@ -81,7 +82,7 @@ public struct CatalogExcerpt: Codable, Equatable, Sendable, Identifiable {
         self.createdAt = createdAt
     }
     public var sourceLabel: String {
-        sourceTitle + (pageIndex.map { " · 第 \($0 + 1) 页" } ?? "")
+        sourceTitle + (epub.map { " · 第 \($0.block + 1) 段" } ?? "") + (pageIndex.map { " · 第 \($0 + 1) 页" } ?? "")
     }
 }
 
@@ -111,6 +112,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
     public var recommendation: String?
     public var recommendedAt: Date?
     public var readingPositions: [CatalogReadingPosition] = []
+    public var noteHome: NoteHome?
     public var sourceIDs: [String] = []
     public var relatedIDs: [String] = []
     public var excerpts: [CatalogExcerpt] = []
@@ -128,7 +130,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
         case version, category, title, authors, year, isbn, doi, publication, sourceURL, abstract
         case topicIDs, tags, shelfColor, inbox, archived, archivedAt, readingStatus, readingPositions
         case wantToRead, recommendation, recommendedAt
-        case sourceIDs, relatedIDs, excerpts, originalFilename, originalFileHash, importedAt
+        case noteHome, sourceIDs, relatedIDs, excerpts, originalFilename, originalFileHash, importedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -143,6 +145,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
         publication = (try? c.decode(String.self, forKey: .publication)) ?? ""
         sourceURL = (try? c.decode(String.self, forKey: .sourceURL)) ?? ""
         abstract = (try? c.decode(String.self, forKey: .abstract)) ?? ""
+        noteHome = try? c.decode(NoteHome.self, forKey: .noteHome)
         topicIDs = (try? c.decode([String].self, forKey: .topicIDs)) ?? []
         tags = (try? c.decode([String].self, forKey: .tags)) ?? []
         shelfColor = Self.normalizedShelfColor((try? c.decode(String.self, forKey: .shelfColor)) ?? "")
@@ -185,7 +188,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
         var known = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         // Fields introduced by a newer client also survive inside stable-ID records.
         for (key, identity, optionals) in [("readingPositions", "deviceID", ["totalPages", "fileHash", "epub"]),
-                                          ("excerpts", "id", ["pageIndex", "fileHash", "annotationID"])] {
+                                          ("excerpts", "id", ["pageIndex", "fileHash", "annotationID", "epub"])] {
             let originals = fields[key] as? [[String: Any]] ?? []
             if let records = known[key] as? [[String: Any]] {
                 known[key] = records.map { record -> [String: Any] in
@@ -196,7 +199,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
                 }
             }
         }
-        let optional = ["year", "archivedAt", "originalFileHash", "importedAt", "wantToRead", "recommendation", "recommendedAt"]
+        let optional = ["noteHome", "year", "archivedAt", "originalFileHash", "importedAt", "wantToRead", "recommendation", "recommendedAt"]
         for key in optional { fields.removeValue(forKey: key) }
         fields.merge(known) { _, new in new }
         return String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
@@ -204,7 +207,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
 
     /// Patch only fields this edit changed. A field whose shape is unknown to this client
     /// remains byte-semantically intact when an unrelated field is edited.
-    fileprivate func jsonChanges(from baseline: CatalogMetadata, preserving original: String) throws -> String {
+    func jsonChanges(from baseline: CatalogMetadata, preserving original: String) throws -> String {
         let decoder = JSONDecoder(), encoder = JSONEncoder()
         let before = try decoder.decode([String: JSONValue].self, from: encoder.encode(baseline))
         let after = try decoder.decode([String: JSONValue].self, from: encoder.encode(self))
@@ -697,9 +700,9 @@ public extension DocumentStore {
         for excerpt in excerpts {
             guard let source = try loadDocument(id: excerpt.sourceID) else { result[excerpt.id] = .missing; continue }
             guard source.state == "active" else { result[excerpt.id] = .trashed; continue }
-            guard source.kind == .pdf else { result[excerpt.id] = .available; continue }
+            guard source.kind == .pdf || excerpt.epub != nil else { result[excerpt.id] = .available; continue }
             guard let path = source.pdfPath, FileManager.default.fileExists(atPath: path) else { result[excerpt.id] = .needsDownload; continue }
-            if excerpt.pageIndex != nil && excerpt.fileHash == nil {
+            if (excerpt.pageIndex != nil || excerpt.epub != nil) && excerpt.fileHash == nil {
                 result[excerpt.id] = .unverifiedVersion; continue
             }
             if let expected = excerpt.fileHash {
@@ -714,20 +717,34 @@ public extension DocumentStore {
     }
 
     @discardableResult
-    func createCatalogNote(sourceID: String, quote: String, comment: String = "", pageIndex: Int? = nil, fileHash: String? = nil, parentID: String? = nil, noteID: String = UUID().uuidString.lowercased()) throws -> LibraryDocument {
+    func createCatalogNote(sourceID: String, quote: String, comment: String = "", pageIndex: Int? = nil, fileHash: String? = nil, parentID: String? = nil, insideBook: Bool = false, epub: EPUBLocation? = nil, noteID: String = UUID().uuidString.lowercased()) throws -> LibraryDocument {
         try db.write { db in
             if let existing = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [noteID]).map(mapDoc) {
                 guard existing.kind == .md, existing.catalog.excerpts.contains(where: {
-                    Self.matchesExcerptRequest($0, sourceID: sourceID, quote: quote, comment: comment, pageIndex: pageIndex, fileHash: fileHash)
+                    $0.epub == epub && Self.matchesExcerptRequest($0, sourceID: sourceID, quote: quote, comment: comment, pageIndex: pageIndex, fileHash: fileHash)
                 }) else { throw CatalogError.excerptOperationConflict }
                 return existing
             }
             let source = try activeCatalogDocument(sourceID, db: db)
-            let parent = try parentID ?? catalogPhysicalParent(source.parentId, db: db)
+            let parent: String
+            if insideBook {
+                guard source.kind.isBookFile, !source.catalog.archived else { throw CatalogError.invalidCategory }
+                parent = try noteRoot(for: sourceID, db: db)
+            } else {
+                parent = try parentID ?? catalogPhysicalParent(source.parentId, db: db)
+            }
             try validateCatalogParent(parent, db: db)
-            let excerpt = try makeCatalogExcerpt(source: source, quote: quote, comment: comment, pageIndex: pageIndex, fileHash: fileHash)
+            var excerpt = try makeCatalogExcerpt(source: source, quote: quote, comment: comment, pageIndex: pageIndex, fileHash: fileHash)
+            if let epub {
+                guard source.kind == .epub, let fileHash, !fileHash.isEmpty, !epub.path.isEmpty,
+                      epub.block >= 0, epub.block < epub.blockCount,
+                      source.catalog.originalFileHash == nil || source.catalog.originalFileHash == fileHash
+                else { throw CatalogError.invalidPage }
+                excerpt.epub = epub
+            }
             let title = source.catalogTitle + " · 阅读笔记"
             var m = CatalogMetadata(category: .note, title: title)
+            if insideBook { m.noteHome = .book(sourceID) }
             m.sourceIDs = [source.id]
             m.topicIDs = source.catalog.topicIDs
             m.excerpts = [excerpt]
@@ -788,6 +805,7 @@ public extension DocumentStore {
         var url = URLComponents()
         url.scheme = "tokenlibrary"; url.host = "document"; url.path = "/" + excerpt.sourceID
         var query: [URLQueryItem] = []
+        if excerpt.epub != nil { query.append(URLQueryItem(name: "excerpt", value: excerpt.id)) }
         if let page = excerpt.pageIndex { query.append(URLQueryItem(name: "page", value: String(page + 1))) }
         if let hash = excerpt.fileHash { query.append(URLQueryItem(name: "hash", value: hash)) }
         url.queryItems = query.isEmpty ? nil : query
@@ -804,6 +822,7 @@ public extension DocumentStore {
         let before = doc.catalog
         var m = before
         try mutate(&m)
+        guard before.noteHome == m.noteHome else { throw CatalogError.invalidMetadata }
         guard (doc.kind == .folder && m.category == .topic) || (doc.kind != .folder && m.category != .topic) else { throw CatalogError.invalidCategory }
         m.title = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
         m.authors = Self.catalogUnique(m.authors); m.topicIDs = Self.catalogUnique(m.topicIDs)
@@ -858,7 +877,7 @@ public extension DocumentStore {
         guard !id.isEmpty else { throw CatalogError.notFound }
         if let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) {
             let parent = mapDoc(row)
-            guard parent.state == "active", parent.kind == .folder else { throw CatalogError.notFound }
+            guard parent.state == "active", parent.kind == .folder, !parent.isNoteDirectory else { throw CatalogError.notFound }
             guard !parent.isCatalogTopic else { throw CatalogError.invalidTopic }
         } else if !(try trustedVirtualRootIDs(db: db)).contains(id) {
             throw CatalogError.notFound

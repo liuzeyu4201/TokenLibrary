@@ -52,6 +52,7 @@ private func libraryConnectedClient(url: URL, deviceId: String) -> SyncClient {
 @MainActor
 final class AppModel: ObservableObject {
     static let defaultServerAddress = HomeServer.bundled?.address ?? "http://127.0.0.1:8080"
+    let people = PeopleController()
     let homeServer: HomeServer?
     var usesOnDemandMedia: Bool { client?.downloadsBodies == false }
     var connectedSyncBanner: String { usesOnDemandMedia ? "已连接，正在同步目录…" : "已连接，正在同步资料与附件…" }
@@ -110,10 +111,12 @@ final class AppModel: ObservableObject {
         didSet { shelfRevision &+= 1 }
     }
     @Published var libraryInventory:LegacyLibraryInventory?
+    @Published var epubPreview: CatalogExcerpt?
     @Published var sourceReturnContext:SourceReturnContext?
     @Published var selectedId: String? {
         didSet {
             if oldValue != selectedId { openRun = UUID(); openProgress = nil; openDownloadError = nil }
+            if epubPreview?.sourceID != selectedId { epubPreview = nil }
             if sourceReturnContext?.sourceID != selectedId { sourceReturnContext=nil }
             selectedPage=nil;pdfNavigationRequest=nil
             navigationSearch=""
@@ -172,6 +175,7 @@ final class AppModel: ObservableObject {
         didSet {
             // Reopening the same server library during login must keep its local error.
             if oldValue.root.standardizedFileURL != store.root.standardizedFileURL {
+                people.lock()
                 dismissLocalOperationError()
                 trashError = nil
                 purgingTrash = false
@@ -371,7 +375,7 @@ final class AppModel: ObservableObject {
     func openFolder(_ document: LibraryDocument) -> Bool {
         do {
             guard let current = try store.loadDocument(id: document.id), current.kind == .folder,
-                  current.state == "active", !current.isCatalogTopic,
+                  current.state == "active", !current.isCatalogTopic, !current.isNoteDirectory,
                   try (store.libraryRevisionStamp() == libraryStamp ? libraryInventory : store.legacyLibraryInventory())?.rootID(for: current.id) != nil else {
                 throw StructureEditError.invalidFolder
             }
@@ -394,6 +398,11 @@ final class AppModel: ObservableObject {
     func returnToReadingNote() {
         guard let note=sourceReturnNote else { sourceReturnContext=nil;return }
         openDocument(note);sourceReturnContext=nil
+    }
+    func openEPUBSource(_ source: LibraryDocument, excerpt: CatalogExcerpt) {
+        guard source.kind == .epub, excerpt.sourceID == source.id, excerpt.epub != nil else { return }
+        openSource(source, page: nil, hash: nil)
+        epubPreview = excerpt
     }
     func openSource(_ document:LibraryDocument,page:Int?,hash:String?) {
         let origin=selected?.kind == .md && selectedId != document.id ? selectedId : nil
@@ -420,6 +429,7 @@ final class AppModel: ObservableObject {
     }
     @discardableResult
     func savePDFReadingPosition(_ event:PDFReadingEvent,documentID:String,store:DocumentStore)->Bool {
+        if sourceReturnContext?.sourceID == documentID { return true }
         guard store === self.store,selectedId == documentID,let hash=event.source.fileHash,
               event.pageIndex >= 0,event.pageIndex < event.source.pageCount else { return false }
         do {
@@ -443,6 +453,11 @@ final class AppModel: ObservableObject {
                 reportLocal("打开来源",message:"来源资料已删除或尚未同步。笔记中的摘录仍保留。"); return
             }
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if document.kind == .epub, let ref = items.first(where: { $0.name == "excerpt" })?.value,
+               let excerpt = selected?.catalog.excerpts.first(where: { $0.id == ref && $0.sourceID == id }) {
+                openEPUBSource(document, excerpt: excerpt)
+                return
+            }
             let page = items.first(where: { $0.name == "page" })?.value.flatMap(Int.init).map { max(0, $0 - 1) }
             var hash=items.first(where: { $0.name == "hash" })?.value
             if hash == nil,let selected {
@@ -747,6 +762,7 @@ final class AppModel: ObservableObject {
     }
 
     func logout() {
+        people.lock()
         if homeLogin != nil { preferences.set(true, forKey: HomeLogin.signedOutKey) }
         cancelConnection()
         stopSync()
@@ -921,7 +937,7 @@ final class AppModel: ObservableObject {
         if isLocalWorkspace,libraryInventory?.rootIDs.contains(parent) == true { return true }
         let expectedRoot=isLocalWorkspace ? DemoLibrary.rootId : (session?.rootId ?? preferences.string(forKey:"connection.rootId"))
         if parent == expectedRoot { return true }
-        if let folder=documents.first(where:{$0.id == parent}),folder.kind == .folder,folder.state == "active",folder.catalog.category != .topic,
+        if let folder=documents.first(where:{$0.id == parent}),folder.kind == .folder,folder.state == "active",!folder.isNoteDirectory,folder.catalog.category != .topic,
            (isLocalWorkspace ? libraryInventory?.rootID(for:parent) : LibraryHierarchy.rootID(for:parent,documents:documents,localRootID:expectedRoot ?? DemoLibrary.rootId)) != nil { return true }
         reportLocal("新建资料",message:"当前位置不可用于新建资料，请返回资料库根目录或选择一个普通文件夹。")
         return false
@@ -1240,13 +1256,17 @@ final class AppModel: ObservableObject {
     }
     func visibleDocs() -> [LibraryDocument] {
         if query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-            return documents.filter { $0.state == "active" && $0.parentId == currentFolder && $0.catalog.category != .topic }.sorted(by:LibraryDocument.folderFirst)
+            return documents.filter { $0.state == "active" && $0.parentId == currentFolder && !$0.isNotebookItem && $0.catalog.category != .topic }.sorted(by:LibraryDocument.folderFirst)
         }
         let byID=Dictionary(uniqueKeysWithValues:documents.map { ($0.id,$0) })
-        return searchResults.compactMap { byID[$0.objectId] }.filter { $0.state == "active" && !$0.parentId.isEmpty && $0.catalog.category != .topic }
+        let notebook = NotebookIndex(documents)
+        return searchResults.compactMap { byID[$0.objectId] }.filter {
+            $0.state == "active" && !$0.parentId.isEmpty && !$0.isNoteDirectory &&
+                notebook.homes[$0.id]?.kind != .book && $0.catalog.category != .topic
+        }
     }
     func drop(_ ids: [String], onto folder: LibraryDocument) -> Bool {
-        guard folder.kind == .folder else { return false }
+        guard folder.kind == .folder, !folder.isNoteDirectory else { return false }
         var moved = false
         for id in ids {
             guard let item = documents.first(where: { $0.id == id }) else { continue }
@@ -1335,12 +1355,13 @@ public struct TokenLibraryRoot: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 stopBackgroundSync()
-                model?.reload(); model?.requestSync()
+                model?.reload(); model?.requestSync(); model?.people.synchronize()
             } else {
+                if phase == .background { model?.people.lock() }
                 startBackgroundSync()
             }
         }
-        .onReceive(syncTimer) { _ in if scenePhase == .active { model?.requestSync() } }
+        .onReceive(syncTimer) { _ in if scenePhase == .active { model?.requestSync(); model?.people.synchronize() } }
     }
     #if os(iOS)
     private func startBackgroundSync() {
@@ -1497,7 +1518,14 @@ private struct LibrarySessionView:View {
     var body:some View {
         Group {
             if model.session == nil && !model.offlineAccess { LoginView(model:model) }
-            else { LibraryView(model:model) }
+            else {
+                LibraryView(model:model)
+                    .environmentObject(model.people)
+                    .onChange(of: model.store.root.path + (model.session?.sessionToken ?? "") + String(model.isLocalWorkspace), initial: true) {
+                        model.people.configure(root: model.store.root, client: model.client, local: model.isLocalWorkspace)
+                    }
+                    .onDisappear { model.people.lock() }
+            }
         }
         .tint(LibraryPalette.pine)
         .background(LibraryPalette.paper)
@@ -1677,6 +1705,8 @@ struct LibraryView: View {
     @Environment(\.horizontalSizeClass) private var shelfWidth
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var settingsPresented = false
+    @State private var notesBook: LibraryDocument?
+    @State private var returnBookID: String?
     @State private var trashTarget: LibraryDocument?
     @State private var importPicker = LibraryImportPickerState()
     @State private var markdownFolder:URL?
@@ -1694,8 +1724,7 @@ struct LibraryView: View {
             || model.credentialNotice != nil
             || model.connectionError != nil
     }
-    var body: some View {
-      let pickerRequest = importPicker.request
+    private var mainSurface: some View {
       return VStack(spacing:0) {
         NavigationStack {
           ZStack {
@@ -1705,7 +1734,6 @@ struct LibraryView: View {
                     Button("EPUB、PDF 或 Markdown") { beginImport(.files, into: parent) }
                     Button("带附件的笔记") { beginImport(.markdownFolder, into: parent) }
                 }
-                Button("新建笔记") { model.newNote(in: parent) }
             }, settings: { settingsPresented = true }, actions: docMenu)
             .id(ObjectIdentifier(model.store))
             .animation(reduced ? nil : LibraryMotion.glide) { shelf in
@@ -1760,6 +1788,11 @@ struct LibraryView: View {
             .printEntrance()
             }
         }
+    }
+
+    private var importerSurface: some View {
+        let pickerRequest = importPicker.request
+        return mainSurface
         .fileImporter(isPresented: $importPicker.isPresented,
                       allowedContentTypes: pickerRequest?.mode.allowedContentTypes ?? LibraryImportPickerState.Mode.files.allowedContentTypes,
                       allowsMultipleSelection: false,
@@ -1772,6 +1805,24 @@ struct LibraryView: View {
         #if os(macOS)
         .focusedSceneValue(\.librarySettings, openDocument == nil ? $settingsPresented : nil)
         #endif
+    }
+
+    private var notesSurface: some View {
+        importerSurface
+        .sheet(item: $notesBook) { book in
+            NavigationStack {
+                Form {
+                    BookNotes(book: book, documents: model.documents, store: model.store, onChange: model.catalogChanged) { note in
+                        notesBook = nil
+                        returnBookID = book.id
+                        model.openDocument(note)
+                    }
+                }.formStyle(.grouped)
+                .navigationTitle(book.catalogTitle)
+                .toolbar { Button("完成") { notesBook = nil } }
+            }.frame(minWidth: 310, idealWidth: 490, minHeight: 360, idealHeight: 560)
+        }
+        .onChange(of: model.store.root) { notesBook = nil; returnBookID = nil }
         .sheet(isPresented: $settingsPresented) {
             NavigationStack {
                 SettingsView(model: model, acquisition: acquisition)
@@ -1782,6 +1833,10 @@ struct LibraryView: View {
                     }
             }.frame(minWidth: 320, idealWidth: 540, minHeight: 400, idealHeight: 560)
         }
+    }
+
+    private var fileSurface: some View {
+        notesSurface
         .sheet(isPresented:Binding(get:{markdownFolder != nil},set:{if !$0 { finishFolderImport() }})) {
             NavigationStack {
                 List {
@@ -1806,6 +1861,10 @@ struct LibraryView: View {
                 MoveDocumentView(document:moving,model:model)
             }
         }
+    }
+
+    var body: some View {
+        fileSurface
         .fileExporter(isPresented: $model.exportPresented, document: model.exportFile,
                       contentType: model.exportType, defaultFilename: model.exportName) { result in
             switch result {
@@ -1817,7 +1876,8 @@ struct LibraryView: View {
             Button("取消", role: .cancel) {}
             Button("移入回收站", role: .destructive) { model.delete(doc) }
         } message: { doc in
-            Text("「\(doc.name)」将从资料库移入回收站，可在回收站恢复。")
+            let total = model.documents.filter { $0.state == "active" && $0.catalog.noteHome == .book(doc.id) }.count
+            Text(total == 0 ? "「\(doc.name)」将移入回收站，可在回收站恢复。" : "书中的 \(total) 篇笔记会保留在「未分类」。恢复书后，尚未移走的笔记会回到书中。")
         }
         .alert("重命名", isPresented: Binding(
             get: { model.renameTarget != nil },
@@ -1835,6 +1895,14 @@ struct LibraryView: View {
     }
 
     private func closeReading() {
+        if model.sourceReturnNote != nil { model.returnToReadingNote(); return }
+        if let id = returnBookID, let book = model.documents.first(where: { $0.id == id && $0.state == "active" }) {
+            returnBookID = nil
+            model.openDocument(book)
+            notesBook = book
+            return
+        }
+        returnBookID = nil
         model.selectedId = nil
     }
 
@@ -1878,6 +1946,16 @@ struct LibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LibraryPalette.paper)
         .toolbar {
+            if document.kind == .md {
+                ToolbarItem(placement: .primaryAction) {
+                    PeopleHintButton(document: document) { (try? model.store.loadDocument(id: document.id)?.markdown) ?? document.markdown }
+                }
+            }
+            if document.kind.isBookFile {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { notesBook = document } label: { Label("随书笔记", systemImage: "square.and.pencil") }.help("随书笔记")
+                }
+            }
             ToolbarItem(placement: .cancellationAction) {
                 Button(action: closeReading) {
                     if shelfWidth == .compact {
@@ -1931,7 +2009,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     func docMenu(_ doc: LibraryDocument) -> some View {
-        if doc.kind != .pdf { Button("重命名") { model.beginRename(doc) } }
+        if doc.kind != .pdf && !doc.isNotebookItem { Button("重命名") { model.beginRename(doc) } }
         if doc.kind == .folder { Menu("颜色") {
             ForEach(ShelfSwatch.all, id: \.hex) { swatch in
                 Button(doc.catalog.shelfColor == CatalogMetadata.normalizedShelfColor(swatch.hex) ? "✓ \(swatch.title)" : swatch.title) {
@@ -1939,7 +2017,7 @@ struct LibraryView: View {
                 }
             }
         } }
-        Button("移动到…") { model.moveTarget=doc }
+        if !doc.isNotebookItem { Button("移动到…") { model.moveTarget=doc } }
         if doc.kind == .md { Button("导出 Markdown 与附件") { model.prepareExport(doc) } }
         if doc.kind == .epub { Button("导出 EPUB 原件") { model.prepareExport(doc) } }
         if doc.kind == .pdf { Button("导出含批注 PDF") { model.prepareExport(doc) } }
@@ -2116,7 +2194,7 @@ struct EditorScreen: View {
                     NavigationStack {
                         CatalogInspectorView(document: doc, documents: model.documents, store: model.store,
                                              onChange: model.catalogChanged, onOpen: model.openDocument,
-                                             onOpenSource: model.openSource, currentDeviceID: model.deviceId)
+                                             onOpenSource: model.openSource, currentDeviceID: model.deviceId, onEPUBSource: model.openEPUBSource)
                     }
                     .frame(minWidth: 320, minHeight: 450)
                 }
@@ -2452,6 +2530,9 @@ struct PDFReaderView: View {
     }
     @ToolbarContentBuilder private func readerToolbar(_ document:LibraryDocument)->some ToolbarContent {
         ToolbarItemGroup {
+            PeopleHintButton(document: document) {
+                handle.view?.currentSelection?.string ?? pdfDoc?.page(at: max(0,pageNumber - 1))?.string ?? ""
+            }
             if let note=model.sourceReturnNote {
                 Button(action: model.returnToReadingNote) { Label("返回笔记", ink: "arrow.uturn.backward") }.help(note.catalogTitle)
             }
@@ -2720,7 +2801,7 @@ struct PDFReaderView: View {
         do {
             let note:LibraryDocument
             if targetNoteID.isEmpty {
-                note=try store.createCatalogNote(sourceID:documentId,quote:excerptQuote,comment:excerptComment,pageIndex:excerptPage,fileHash:excerptFileHash,parentID:model.rootFor(document?.parentId ?? model.currentFolder),noteID:excerptOperationID)
+                note=try store.createCatalogNote(sourceID:documentId,quote:excerptQuote,comment:excerptComment,pageIndex:excerptPage,fileHash:excerptFileHash,insideBook:true,noteID:excerptOperationID)
             } else {
                 note=try store.appendCatalogExcerpt(noteID:targetNoteID,sourceID:documentId,quote:excerptQuote,comment:excerptComment,pageIndex:excerptPage,fileHash:excerptFileHash,excerptID:excerptOperationID)
             }
@@ -2966,6 +3047,9 @@ struct SettingsView: View {
                             Button("只看这台设备") { dismiss(); model.showLocalLibrary() }
                         }
                     }
+                }
+                settingsGroup("隐私") {
+                    NavigationLink { PersonalSettings() } label: { Label("私人空间", systemImage: "lock") }
                 }
                 settingsGroup("账号") {
                     Text(model.username).font(.body.weight(.semibold)).foregroundStyle(LibraryPalette.ink)

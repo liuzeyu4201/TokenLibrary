@@ -180,16 +180,22 @@ enum CatalogDocumentSelection {
         let scope = CatalogLibraryScope(documents: documents + (documents.contains { $0.id == source.id } ? [] : [source]), inventory: inventory)
         let byID = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let sourceRelatedIDs = Set(source.catalog.relatedIDs)
+        let notebook = NotebookIndex(documents)
         return documents.compactMap { item in
             guard item.state == "active", item.id != source.id, item.kind != .folder, scope.contains(item.id, alongside: source.id) else { return nil }
             let metadata = item.catalog
+            let home = notebook.homes[item.id]
+            if home?.kind == .book && home != .book(source.id) { return nil }
             switch purpose {
             case .related:
                 guard !sourceRelatedIDs.contains(item.id), !metadata.relatedIDs.contains(source.id) else { return nil }
             case .excerptNote:
                 guard item.kind == .md, !metadata.archived else { return nil }
             }
-            let path = folderPath(for: item, byID: byID, virtualRoots: scope.virtualRoots)
+            let path: String
+            if let home, let id = home.id, home.kind == .folder { path = notebook.breadcrumb(id) }
+            else if home?.kind == .book { path = "随书笔记 · " + source.catalogTitle }
+            else { path = folderPath(for: item, byID: byID, virtualRoots: scope.virtualRoots) }
             let type = metadata.category.title + " · " + (item.kind.isBookFile ? item.kind.formatLabel : "Markdown")
             let title = item.catalogTitle
             return CatalogSelectionCandidate(id: item.id, title: title, filename: item.name, folderPath: path,
@@ -434,7 +440,7 @@ struct CatalogInspectorDraft {
 }
 
 enum CatalogInspectorDestination {
-    case done, document(LibraryDocument), source(LibraryDocument, Int?, String?)
+    case done, document(LibraryDocument), source(LibraryDocument, Int?, String?), epub(LibraryDocument, CatalogExcerpt)
 }
 
 struct CatalogInspectorNavigation {
@@ -498,6 +504,7 @@ struct CatalogInspectorView: View {
     var onOpen: (LibraryDocument) -> Void
     var onOpenSource: ((LibraryDocument, Int?, String?) -> Void)? = nil
     var currentDeviceID: String? = nil
+    var onEPUBSource: ((LibraryDocument, CatalogExcerpt) -> Void)? = nil
 
     @State private var current: LibraryDocument?
     @Environment(\.dismiss) private var dismiss
@@ -542,6 +549,9 @@ struct CatalogInspectorView: View {
                 }
             }
             overview
+            if doc.kind.isBookFile {
+                BookNotes(book: doc, documents: documents, store: store, onChange: onChange) { requestLeave(.document($0)) }
+            }
             if doc.kind == .md && !doc.catalog.excerpts.isEmpty { excerptSources }
             DisclosureGroup(doc.kind == .folder ? "编辑专题" : "编辑信息") {
                 metadataSection
@@ -757,6 +767,13 @@ struct CatalogInspectorView: View {
             } else {
                 Text("专题成员通过“加入专题”关联，移出专题不会删除原件。 ").font(.caption).foregroundStyle(LibraryPalette.muted)
             }
+            if doc.kind.isBookFile && !doc.catalog.archived {
+                let count = documents.filter { $0.state == "active" && $0.catalog.noteHome == .book(doc.id) }.count
+                if count > 0 {
+                    Text("归档后，\(count) 篇随书笔记仍在这本书中。可先从「随书笔记」移回独立目录。")
+                        .font(.caption).foregroundStyle(LibraryPalette.muted)
+                }
+            }
             if !doc.catalog.archived { Button("归档") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: true) } }.disabled(hasUnsavedInputs) }
             if doc.kind == .pdf && doc.state == "active" && !doc.catalog.archived {
                 Button("更换 PDF 原件") { revisionPicker = true }
@@ -844,7 +861,10 @@ struct CatalogInspectorView: View {
 
     @ViewBuilder private var referencesSection: some View {
         Section("引用此资料的笔记") {
-            let backlinks = documents.filter { $0.state == "active" && ($0.catalog.sourceIDs.contains(doc.id) || $0.catalog.excerpts.contains { $0.sourceID == doc.id }) }
+            let notebook = NotebookIndex(documents)
+            let backlinks = documents.filter {
+                notebook.standalone.contains($0.id) && ($0.catalog.sourceIDs.contains(doc.id) || $0.catalog.excerpts.contains { $0.sourceID == doc.id })
+            }
             if backlinks.isEmpty { Text("加入阅读笔记后，引用会出现在这里。 ").foregroundStyle(LibraryPalette.muted) }
             ForEach(backlinks, id: \.id) { item in Button(item.catalogTitle) { requestLeave(.document(item)) } }
         }
@@ -938,7 +958,9 @@ struct CatalogInspectorView: View {
         let state = sourceStates[excerpt.id] ?? .checking
         if let source = documents.first(where: { $0.id == excerpt.sourceID && $0.state == "active" }) {
             Button(state.title) {
-                if onOpenSource != nil, state == .available { requestLeave(.source(source, excerpt.pageIndex, excerpt.fileHash)) }
+                if excerpt.epub != nil, onEPUBSource != nil, state == .available || state == .needsDownload {
+                    requestLeave(.epub(source, excerpt))
+                } else if onOpenSource != nil, state == .available { requestLeave(.source(source, excerpt.pageIndex, excerpt.fileHash)) }
                 else { requestLeave(.document(source)) }
             }.disabled(state == .checking)
             if state == .fileChanged || state == .unverifiedVersion { Text("保留摘录文字；请核对原文件的对应位置。 ").font(.caption).foregroundStyle(.orange) }
@@ -976,6 +998,7 @@ struct CatalogInspectorView: View {
         switch destination {
         case .done: break
         case .document(let item): onOpen(item)
+        case .epub(let item, let excerpt): onEPUBSource?(item, excerpt)
         case .source(let item, let page, let hash):
             if let onOpenSource { onOpenSource(item, page, hash) } else { onOpen(item) }
         }
@@ -1011,7 +1034,7 @@ struct CatalogInspectorView: View {
                 let pageNumber = Int(trimmed)
                 guard trimmed.isEmpty || (pageNumber ?? 0) > 0 else { throw CatalogError.invalidPage }
                 if targetNoteID.isEmpty {
-                    return try store.createCatalogNote(sourceID: doc.id, quote: quote, comment: comment, pageIndex: pageNumber.map { $0 - 1 }, noteID: excerptOperationID)
+                    return try store.createCatalogNote(sourceID: doc.id, quote: quote, comment: comment, pageIndex: pageNumber.map { $0 - 1 }, insideBook: doc.kind.isBookFile, noteID: excerptOperationID)
                 }
                 return try store.appendCatalogExcerpt(noteID: targetNoteID, sourceID: doc.id, quote: quote, comment: comment, pageIndex: pageNumber.map { $0 - 1 }, excerptID: excerptOperationID)
             }, refresh: { try reloadAfterExcerpt() })

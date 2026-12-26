@@ -32,6 +32,10 @@ extension DocumentStore {
         let normalized = try canonicalAttachmentURL(url)
         let prefix = try canonicalAttachmentURL(root).path + "/"
         guard normalized.path.hasPrefix(prefix), normalized.path != prefix else { throw TransferError.invalidPath }
+        // An ordinary Markdown attachment may never resolve to the private
+        // journal, even through a symlink on a case-insensitive volume.
+        let top = normalized.path.dropFirst(prefix.count).split(separator: "/").first
+        guard top?.lowercased() != "private" else { throw TransferError.invalidPath }
         return normalized
     }
 
@@ -43,15 +47,21 @@ extension DocumentStore {
         var candidate = url.standardizedFileURL
         var missing: [String] = []
         while true {
-            if let resolved = candidate.withUnsafeFileSystemRepresentation({ path in
-                path.flatMap { realpath($0, nil) }
-            }) {
+            // Capture errno immediately. Foundation may perform additional
+            // filesystem work when releasing the temporary path buffer.
+            let (resolved, failure) = candidate.withUnsafeFileSystemRepresentation { path -> (UnsafeMutablePointer<CChar>?, Int32) in
+                guard let path else { return (nil, EINVAL) }
+                let resolved = realpath(path, nil)
+                let failure = errno
+                return (resolved, failure)
+            }
+            if let resolved {
                 defer { free(resolved) }
                 var result = URL(fileURLWithPath: String(cString: resolved)).standardizedFileURL
                 for component in missing.reversed() { result.appendPathComponent(component) }
                 return result
             }
-            let failure = errno
+            if failure == EINTR { continue }
             var attributes = stat()
             let entryExists = candidate.withUnsafeFileSystemRepresentation { path in
                 path.map { lstat($0, &attributes) == 0 } ?? false

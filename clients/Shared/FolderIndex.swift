@@ -22,6 +22,7 @@ struct FolderIndex: Sendable {
          metadata: [String: ShelfItem] = [:]) {
         for doc in documents where doc.state == "active" && !doc.parentId.isEmpty {
             if Task.isCancelled { return }
+            if doc.isNotebookItem { continue }
             if doc.kind == .folder {
                 guard !doc.isCatalogTopic else { continue }
                 folders[doc.id] = doc
@@ -136,7 +137,7 @@ struct DirectoryListing: Sendable {
             let lookupISBN = isbn.count >= 5 && query.allSatisfy { $0.isNumber || $0 == "-" || $0.isWhitespace }
             for item in index.items.values {
                 if Task.isCancelled { return }
-                guard allowed?.contains(item.id) != false, item.metadata.category != .topic else { continue }
+                guard !item.document.isNoteDirectory, index.notebook.homes[item.id]?.kind != .book, allowed?.contains(item.id) != false, item.metadata.category != .topic else { continue }
                 if item.title.localizedStandardCompare(query) == .orderedSame ||
                     (lookupISBN && item.metadata.isbn.filter(\.isNumber) == isbn) {
                     exact.append(item)
@@ -156,7 +157,7 @@ struct DirectoryListing: Sendable {
             for hit in hits {
                 if Task.isCancelled { return }
                 guard allowed?.contains(hit.id) != false, let item = index.items[hit.id],
-                      item.metadata.category != .topic else { continue }
+                      !item.document.isNoteDirectory, index.notebook.homes[item.id]?.kind != .book, item.metadata.category != .topic else { continue }
                 if seen.insert(hit.id).inserted {
                     excerpts[hit.id] = hit
                     matches.append(item)

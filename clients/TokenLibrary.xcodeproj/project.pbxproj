@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		BC0000000000000000000050 /* CatalogActionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000050; };
+		BC0000000000000000000062 /* PeopleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000062; };
+		BC0000000000000000000063 /* PeopleController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000063; };
+		BC0000000000000000000061 /* NotebookViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000061; };
 		BC0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
 		BC0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
 		BC0000000000000000000053 /* FolderIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
@@ -18,6 +21,9 @@
 		BC0000000000000000000070 /* ExternalSourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000070; };
 		BC0000000000000000000071 /* ExternalSourceSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000071; };
 		BD0000000000000000000050 /* CatalogActionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000050; };
+		BD0000000000000000000062 /* PeopleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000062; };
+		BD0000000000000000000063 /* PeopleController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000063; };
+		BD0000000000000000000061 /* NotebookViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000061; };
 		BD0000000000000000000051 /* FamilyShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000051; };
 		BD0000000000000000000052 /* LibraryMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000052; };
 		BD0000000000000000000053 /* FolderIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
@@ -54,6 +60,9 @@
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000050 /* CatalogActionFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogActionFeedback.swift; sourceTree = "<group>"; };
+		AA0000000000000000000062 /* PeopleViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleViews.swift; sourceTree = "<group>"; };
+		AA0000000000000000000063 /* PeopleController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleController.swift; sourceTree = "<group>"; };
+		AA0000000000000000000061 /* NotebookViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookViews.swift; sourceTree = "<group>"; };
 		AA0000000000000000000051 /* FamilyShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FamilyShelf.swift; sourceTree = "<group>"; };
 		AA0000000000000000000052 /* LibraryMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMotion.swift; sourceTree = "<group>"; };
 		AA0000000000000000000053 /* FolderIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderIndex.swift; sourceTree = "<group>"; };
@@ -141,6 +150,9 @@
 				AA0000000000000000000009 /* ConflictResolutionView.swift */,
 				AA0000000000000000000008 /* CatalogViews.swift */,
 				AA0000000000000000000050 /* CatalogActionFeedback.swift */,
+				AA0000000000000000000062 /* PeopleViews.swift */,
+				AA0000000000000000000063 /* PeopleController.swift */,
+				AA0000000000000000000061 /* NotebookViews.swift */,
 				AA0000000000000000000051 /* FamilyShelf.swift */,
 				AA0000000000000000000052 /* LibraryMotion.swift */,
 				AA0000000000000000000053 /* FolderIndex.swift */,
@@ -273,6 +285,9 @@
 				BC0000000000000000000009 /* ConflictResolutionView.swift in Sources */,
 				BC0000000000000000000008 /* CatalogViews.swift in Sources */,
 				BC0000000000000000000050 /* CatalogActionFeedback.swift in Sources */,
+				BC0000000000000000000062 /* PeopleViews.swift in Sources */,
+				BC0000000000000000000063 /* PeopleController.swift in Sources */,
+				BC0000000000000000000061 /* NotebookViews.swift in Sources */,
 				BC0000000000000000000051 /* FamilyShelf.swift in Sources */,
 				BC0000000000000000000052 /* LibraryMotion.swift in Sources */,
 				BC0000000000000000000053 /* FolderIndex.swift in Sources */,
@@ -298,6 +313,9 @@
 				BD0000000000000000000009 /* ConflictResolutionView.swift in Sources */,
 				BD0000000000000000000008 /* CatalogViews.swift in Sources */,
 				BD0000000000000000000050 /* CatalogActionFeedback.swift in Sources */,
+				BD0000000000000000000062 /* PeopleViews.swift in Sources */,
+				BD0000000000000000000063 /* PeopleController.swift in Sources */,
+				BD0000000000000000000061 /* NotebookViews.swift in Sources */,
 				BD0000000000000000000051 /* FamilyShelf.swift in Sources */,
 				BD0000000000000000000052 /* LibraryMotion.swift in Sources */,
 				BD0000000000000000000053 /* FolderIndex.swift in Sources */,

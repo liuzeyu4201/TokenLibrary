@@ -1,6 +1,6 @@
 # 人物与书库
 
-2026-12-26 · 产品方案 · 状态为建议，原生功能待实施
+2026-12-26 · 产品方案 · 目标体验与约束，实际覆盖见[原生验证记录](../testing/people-native.md)
 
 [书架](family-library/people.html)　[笔记目录](family-library/people.html#notes)　[图书详情](family-library/people.html#book)　[阅读器](family-library/people.html#reader)　[人物](family-library/people.html#people)　[空人物库](family-library/people.html#empty)　[实施与验收](../plans/people.md)　[原型走查](../testing/people-preview.md)
 

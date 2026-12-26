@@ -22,7 +22,7 @@ let package = Package(
                 .product(name: "Markdown", package: "swift-markdown"),
             ],
             path: "Sources/LibraryCore",
-            resources: [.copy("Resources/ThirdPartyNotices")]
+            resources: [.copy("Resources/ThirdPartyNotices"), .copy("Resources/OfflineCities.json")]
         ),
         .executableTarget(
             name: "tltool",

@@ -17,7 +17,7 @@ public enum SyncStatus: String, Codable, Sendable {
     case conflict = "存在冲突"
 }
 
-public struct LibraryDocument: Codable, Sendable, Equatable, Hashable {
+public struct LibraryDocument: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var kind: DocKind
     public var parentId: String
@@ -490,7 +490,7 @@ public final class DocumentStore: @unchecked Sendable {
                 while visited.insert(cursor).inserted {
                     guard !tombstones.contains(cursor) else { return false }
                     guard let folder = byID[cursor] else { return cursor == root }
-                    guard folder.kind == .folder, folder.state == "active", !folder.isCatalogTopic else { return false }
+                    guard folder.kind == .folder, folder.state == "active", !folder.isCatalogTopic, !folder.isNoteDirectory else { return false }
                     if folder.parentId.isEmpty { return cursor == root }
                     cursor = folder.parentId
                 }
