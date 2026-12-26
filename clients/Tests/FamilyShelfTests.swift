@@ -11,7 +11,7 @@ final class FamilyShelfTests: XCTestCase {
     }
 
     func testThreeDestinationsKeepUnclassifiedFilesAndSeparatePlainNotes() throws {
-        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记"])
+        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找书"])
         var recent = CatalogMetadata()
         recent.importedAt = Date(timeIntervalSince1970: 40)
         recent.inbox = true

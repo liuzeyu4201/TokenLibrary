@@ -21,6 +21,7 @@ import (
 	"tokenlibrary/internal/authn"
 	"tokenlibrary/internal/canon"
 	"tokenlibrary/internal/config"
+	"tokenlibrary/internal/extsource"
 	"tokenlibrary/internal/jobs"
 	"tokenlibrary/internal/names"
 	"tokenlibrary/internal/pdfcheck"
@@ -34,11 +35,23 @@ type Server struct {
 	S      *store.Store
 	E      *synceng.Engine
 	J      *jobs.Runner
+	Ext    *extsource.Manager
 	Logins *authn.LoginGate
 	Hub    *changeHub
 }
 
 func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
+	r, _ := newEngine(cfg, s, j, false)
+	return r
+}
+
+// NewServer constructs the HTTP engine and starts background external-source workers.
+// Call the returned stop function during graceful shutdown.
+func NewServer(cfg config.Config, s *store.Store, j *jobs.Runner, opts ...extsource.ManagerOptions) (*gin.Engine, func()) {
+	return newEngine(cfg, s, j, true, opts...)
+}
+
+func newEngine(cfg config.Config, s *store.Store, j *jobs.Runner, startWorkers bool, extOpts ...extsource.ManagerOptions) (*gin.Engine, func()) {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// ASVS V2.4 / V6.3: gin trusts every proxy unless this list is explicit.
@@ -52,6 +65,14 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 	}
 	r.Use(gin.Recovery(), accessLog(strings.EqualFold(cfg.LogLevel, "debug")))
 	sv := &Server{Cfg: cfg, S: s, E: &synceng.Engine{S: s}, J: j, Logins: authn.NewLoginGate(time.Now), Hub: newChangeHub()}
+	if cfg.ExternalSourcesOn() {
+		if mgr, err := extsource.NewManager(s, sv.E, sv.notify, extOpts...); err == nil {
+			sv.Ext = mgr
+			if startWorkers {
+				mgr.Start(context.Background())
+			}
+		}
+	}
 
 	r.GET("/health/live", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 	r.GET("/health/ready", sv.ready)
@@ -85,6 +106,7 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 	v1.POST("/imports", sv.requireUpload, sv.writeGuard, sv.importFile)
 	v1.GET("/imports/:operationId", sv.requireUpload, sv.importStatus)
 	v1.GET("/ws", sv.requireSession, sv.ws)
+	sv.registerExternalRoutes(v1)
 
 	if cfg.TestHooks {
 		v1.POST("/test/backup/begin", sv.testBackupBegin)
@@ -93,7 +115,12 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 		v1.GET("/test/backups", sv.testBackupList)
 		v1.POST("/test/purge", sv.testPurge)
 	}
-	return r
+	stop := func() {
+		if sv.Ext != nil {
+			sv.Ext.Stop()
+		}
+	}
+	return r, stop
 }
 
 func (s *Server) ready(c *gin.Context) {

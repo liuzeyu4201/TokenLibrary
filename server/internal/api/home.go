@@ -43,6 +43,7 @@ func (s *Server) registerHomeAPI(v1 *gin.RouterGroup) {
 		}
 		s.importFile(c)
 	})
+	s.registerHomeExternalRoutes(api)
 }
 
 // One successful credential fingerprint per process, never a reusable session.

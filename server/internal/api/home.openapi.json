@@ -120,6 +120,74 @@
         "parameters":[{"$ref":"#/components/parameters/ID"},{"name":"Range","in":"header","schema":{"type":"string","example":"bytes=0-65535"}}],
         "responses":{"200":{"$ref":"#/components/responses/File"},"206":{"$ref":"#/components/responses/File"},"default":{"$ref":"#/components/responses/Error"}}
       }
+    },
+    "/sources": {
+      "get":{
+        "operationId":"listExternalSources",
+        "summary":"列出已配置的外置书源（内置 arXiv 与 OPDS 目录）",
+        "responses":{"200":{"description":"外置书源列表"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/sources/{id}/search": {
+      "get":{
+        "operationId":"searchExternalSource",
+        "summary":"在指定外置书源中搜索 PDF/EPUB 书目，返回带签名拉取令牌的结果",
+        "parameters":[
+          {"$ref":"#/components/parameters/ID"},
+          {"name":"q","in":"query","schema":{"type":"string"}},
+          {"name":"format","in":"query","schema":{"type":"string","enum":["all","pdf","epub"],"default":"all"}},
+          {"name":"pageToken","in":"query","schema":{"type":"string"}}
+        ],
+        "responses":{"200":{"description":"书目搜索结果"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/sources/{id}/browse": {
+      "get":{
+        "operationId":"browseExternalSource",
+        "summary":"浏览指定外置书源目录或学科分类",
+        "parameters":[
+          {"$ref":"#/components/parameters/ID"},
+          {"name":"browseToken","in":"query","schema":{"type":"string"}},
+          {"name":"format","in":"query","schema":{"type":"string","enum":["all","pdf","epub"],"default":"all"}}
+        ],
+        "responses":{"200":{"description":"目录页"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/external-downloads": {
+      "get":{
+        "operationId":"listExternalDownloads",
+        "summary":"查看外置书源拉取任务列表与进度",
+        "parameters":[
+          {"name":"scope","in":"query","schema":{"type":"string","enum":["all","active"],"default":"all"}},
+          {"name":"limit","in":"query","schema":{"type":"integer","default":30}},
+          {"name":"offset","in":"query","schema":{"type":"integer","default":0}}
+        ],
+        "responses":{"200":{"description":"拉取任务列表"},"default":{"$ref":"#/components/responses/Error"}}
+      },
+      "post":{
+        "operationId":"enqueueExternalDownload",
+        "summary":"提交签名 acquisitionToken，异步拉取 PDF/EPUB 并写入书库",
+        "parameters":[{"$ref":"#/components/parameters/Key"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+          "type":"object","required":["acquisitionToken"],
+          "properties":{
+            "acquisitionToken":{"type":"string"},
+            "targetParentId":{"type":"string","description":"目标文件夹 UUID 或 root"},
+            "putInInbox":{"type":"boolean","default":true},
+            "title":{"type":"string"},
+            "filename":{"type":"string"}
+          }
+        }}}},
+        "responses":{"202":{"description":"任务已入队"},"200":{"description":"幂等重放"},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/external-downloads/{id}": {
+      "get":{
+        "operationId":"getExternalDownload",
+        "summary":"查询单条外置拉取任务状态与生成的 objectId",
+        "parameters":[{"$ref":"#/components/parameters/ID"}],
+        "responses":{"200":{"description":"拉取任务状态"},"default":{"$ref":"#/components/responses/Error"}}
+      }
     }
   },
   "components":{

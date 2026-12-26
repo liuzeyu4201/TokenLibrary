@@ -207,13 +207,14 @@ enum ShelfFilter: Hashable {
 }
 
 enum ShelfTab: CaseIterable {
-    case books, folders, notes
+    case books, folders, notes, discover
 
     var label: (String, String) {
         switch self {
         case .books: ("书架", "books.vertical")
         case .folders: ("文件夹", "folder")
         case .notes: ("笔记", "square.and.pencil")
+        case .discover: ("找书", "building.columns")
         }
     }
     @MainActor func destination(in model: AppModel) -> String {
@@ -223,6 +224,7 @@ enum ShelfTab: CaseIterable {
 
 struct FamilyShelf<Add: View, Actions: View>: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var acquisition: ExternalAcquisitionStore
     let active: Bool
     @ViewBuilder var add: (String) -> Add
     let settings: () -> Void
@@ -249,6 +251,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     @State private var locatedID: String?
     @State private var creatingFolder = false
     @State private var folderDraft = ""
+    @State private var discoverParentID: String?
 
     private var parent: String { route.destination(in: model) }
     private var destinationPath: String { index.tree.breadcrumb(parent, rootName: model.rootTitle) }
@@ -474,6 +477,13 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     .foregroundStyle(selected ? LibraryPalette.pine : LibraryPalette.ink)
                 Text(destination.label.0).lineLimit(1)
                 Spacer(minLength: 0)
+                if destination == .discover && acquisition.activeDownloadCount > 0 {
+                    Text("\(acquisition.activeDownloadCount)")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .foregroundStyle(.white)
+                        .background(LibraryPalette.evergreen, in: Capsule())
+                }
             }
             .font(.system(size: 15, weight: selected ? .semibold : .regular))
             .padding(.horizontal, 13).frame(height: 43)
@@ -504,6 +514,11 @@ struct FamilyShelf<Add: View, Actions: View>: View {
         return Button { navigate(destination) } label: {
             VStack(spacing: 5) {
                 Image(systemName: destination.label.1).font(.system(size: 19, weight: selected ? .semibold : .regular))
+                    .overlay(alignment: .topTrailing) {
+                        if destination == .discover && acquisition.activeDownloadCount > 0 {
+                            Circle().fill(LibraryPalette.evergreen).frame(width: 8, height: 8).offset(x: 5, y: -3)
+                        }
+                    }
                 Text(destination.label.0).font(.caption2.weight(.medium))
             }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
             .background {
@@ -553,6 +568,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             Button("添加到「\(destinationPath)」· 更改位置…") { destinationQuery = ""; choosingFolder = true }
             Divider()
             add(parent)
+            Button("从外置书源拉取…") { discoverParentID = parent; navigate(.discover) }
             Button("新建文件夹") { folderDraft = ""; creatingFolder = true }
         } label: {
             HStack {
@@ -585,14 +601,16 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     .animation(reduced ? LibraryMotion.fade : LibraryMotion.glide, value: title)
                     .clipped()
                 Spacer(minLength: 0)
-                if small {
-                    Button { searching = true; focused = true } label: {
-                        Image(systemName: "magnifyingglass").font(.system(size: 18)).frame(width: 36, height: 40)
-                    }.accessibilityLabel("搜索")
-                } else {
-                    searchField.frame(width: min(272, width * 0.31))
+                if route != .discover || hasQuery {
+                    if small {
+                        Button { searching = true; focused = true } label: {
+                            Image(systemName: "magnifyingglass").font(.system(size: 18)).frame(width: 36, height: 40)
+                        }.accessibilityLabel("搜索")
+                    } else {
+                        searchField.frame(width: min(272, width * 0.31))
+                    }
+                    addButton(small: small)
                 }
-                addButton(small: small)
             }
         }
         .padding(.vertical, small ? 18 : 32)
@@ -631,7 +649,33 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     }
 
     @ViewBuilder private func content(small: Bool, width: CGFloat) -> some View {
-        if revision == nil {
+        if route == .discover {
+            ExternalSourcesView(
+                model: model,
+                acquisition: acquisition,
+                small: small,
+                width: width,
+                defaultParentID: discoverParentID ?? model.rootFor(model.currentFolder),
+                folderIndex: index.tree,
+                onOpenDocument: { id in
+                    if let item = index.items[id] {
+                        open(item)
+                    } else {
+                        model.selectedId = id
+                        model.requestSync()
+                    }
+                },
+                onLocateDocument: { id in
+                    if let item = index.items[id] {
+                        locate(item)
+                    } else {
+                        model.requestSync()
+                        navigate(.books)
+                    }
+                },
+                onOpenSettings: settings
+            )
+        } else if revision == nil {
             ProgressView().padding(.top, 60)
         } else if route == .notes {
             if index.notes.isEmpty { emptyShelf }

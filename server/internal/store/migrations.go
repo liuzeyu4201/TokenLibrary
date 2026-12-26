@@ -74,5 +74,58 @@ func (s *Store) ensureFeatures(ctx context.Context) error {
 	`); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS external_sources (
+			id UUID PRIMARY KEY,
+			library_id UUID NOT NULL REFERENCES libraries(id),
+			kind TEXT NOT NULL CHECK (kind IN ('opds', 'arxiv')),
+			name TEXT NOT NULL,
+			base_url TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			builtin BOOLEAN NOT NULL DEFAULT FALSE,
+			auth_type TEXT NOT NULL DEFAULT 'none' CHECK (auth_type IN ('none', 'basic', 'bearer')),
+			auth_ciphertext BYTEA,
+			options JSONB NOT NULL DEFAULT '{}'::jsonb,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS external_sources_library ON external_sources(library_id, builtin DESC, created_at ASC);
+
+		CREATE TABLE IF NOT EXISTS external_downloads (
+			id UUID PRIMARY KEY,
+			library_id UUID NOT NULL REFERENCES libraries(id),
+			epoch UUID NOT NULL,
+			source_id UUID REFERENCES external_sources(id) ON DELETE SET NULL,
+			source_kind TEXT NOT NULL,
+			source_name TEXT NOT NULL DEFAULT '',
+			external_id TEXT NOT NULL,
+			idempotency_key UUID,
+			format TEXT NOT NULL CHECK (format IN ('pdf', 'epub')),
+			download_url TEXT NOT NULL,
+			filename TEXT NOT NULL,
+			target_parent_id UUID NOT NULL,
+			put_in_inbox BOOLEAN NOT NULL DEFAULT TRUE,
+			metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+			state TEXT NOT NULL CHECK (state IN ('queued', 'downloading', 'validating', 'importing', 'completed', 'failed', 'cancelled')),
+			bytes_downloaded BIGINT NOT NULL DEFAULT 0,
+			total_bytes BIGINT,
+			sha256 BYTEA,
+			blob_id UUID,
+			object_id UUID,
+			error_code TEXT,
+			error_message TEXT,
+			retryable BOOLEAN NOT NULL DEFAULT FALSE,
+			created_by_device_id UUID,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			completed_at TIMESTAMPTZ
+		);
+		CREATE INDEX IF NOT EXISTS external_downloads_library_state ON external_downloads(library_id, state, created_at DESC);
+		CREATE INDEX IF NOT EXISTS external_downloads_library_created ON external_downloads(library_id, created_at DESC);
+		CREATE UNIQUE INDEX IF NOT EXISTS external_downloads_idem ON external_downloads(library_id, epoch, idempotency_key) WHERE idempotency_key IS NOT NULL;
+		INSERT INTO app_migrations(version) VALUES ('v6-external-sources') ON CONFLICT DO NOTHING;
+	`); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

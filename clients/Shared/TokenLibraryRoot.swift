@@ -1673,6 +1673,7 @@ extension FocusedValues {
 
 struct LibraryView: View {
     @ObservedObject var model: AppModel
+    @StateObject private var acquisition = ExternalAcquisitionStore()
     @Environment(\.horizontalSizeClass) private var shelfWidth
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var settingsPresented = false
@@ -1699,7 +1700,7 @@ struct LibraryView: View {
         NavigationStack {
           ZStack {
             let document = openDocument
-            FamilyShelf(model: model, active: document == nil, add: { parent in
+            FamilyShelf(model: model, acquisition: acquisition, active: document == nil, add: { parent in
                 Menu("导入文件") {
                     Button("EPUB、PDF 或 Markdown") { beginImport(.files, into: parent) }
                     Button("带附件的笔记") { beginImport(.markdownFolder, into: parent) }
@@ -1765,7 +1766,7 @@ struct LibraryView: View {
                       onCompletion: { result in completeImport(result, requestID: pickerRequest?.id) },
                       onCancellation: { importPicker.cancel(requestID: pickerRequest?.id) })
         .onChange(of: ObjectIdentifier(model.store)) { _, _ in
-            importPicker.reset(); finishFolderImport()
+            importPicker.reset(); finishFolderImport(); acquisition.reset()
         }
         .onDisappear { importPicker.reset(); finishFolderImport() }
         #if os(macOS)
@@ -1773,7 +1774,7 @@ struct LibraryView: View {
         #endif
         .sheet(isPresented: $settingsPresented) {
             NavigationStack {
-                SettingsView(model: model)
+                SettingsView(model: model, acquisition: acquisition)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { settingsPresented = false }.keyboardShortcut(.cancelAction)
@@ -2949,11 +2950,13 @@ enum AppRelease {
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var acquisition: ExternalAcquisitionStore
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 settingsGroup("资料库") {
+                    NavigationLink { ExternalSourcesManageView(model: model, acquisition: acquisition) } label: { Label("外置书源", systemImage: "building.columns") }
                     NavigationLink { TrashView(model: model) } label: { Label("回收站", systemImage: "trash") }
                     NavigationLink { ConflictResolutionView(model: model) } label: { Label("冲突与恢复草稿", systemImage: "arrow.triangle.branch") }
                     if model.session != nil {

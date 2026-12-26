@@ -30,7 +30,7 @@ func main() {
 	runner := &jobs.Runner{S: s}
 	bg, stop := context.WithCancel(context.Background())
 	go runner.Loop(bg)
-	engine := api.New(cfg, s, runner)
+	engine, stopAPI := api.NewServer(cfg, s, runner)
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: engine, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 5 * time.Minute, IdleTimeout: 90 * time.Second}
 	go func() {
 		log.Printf("tokenlibrary listening %s library=%s epoch=%s", cfg.ListenAddr, s.LibID, s.Epoch)
@@ -42,6 +42,7 @@ func main() {
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	<-ch
 	stop()
+	stopAPI()
 	shctx, c2 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer c2()
 	if err := srv.Shutdown(shctx); err != nil {
