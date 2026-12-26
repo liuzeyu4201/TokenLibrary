@@ -5,9 +5,15 @@ import Security
 import LocalAuthentication
 import LibraryCore
 
+protocol PersonalKeyStorage {
+    func read() throws -> PersonalKeys?
+    func save(_ keys: PersonalKeys, replacing: Bool) throws
+    func remove(space: UUID)
+}
+
 /// Keychain items are scoped by workspace. No user-supplied device identifier
 /// or family password alone is sufficient to obtain the private decryption key.
-private struct PersonalKeychain {
+private struct PersonalKeychain: PersonalKeyStorage {
     let account: String
     var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -25,7 +31,7 @@ private struct PersonalKeychain {
         guard status == errSecSuccess, let data = result as? Data else { throw PersonalError.locked }
         return try JSONDecoder().decode(PersonalKeys.self, from: data)
     }
-    func save(_ keys: PersonalKeys, replacing: Bool = false) throws {
+    func save(_ keys: PersonalKeys, replacing: Bool) throws {
         let data = try JSONEncoder().encode(keys)
         if replacing {
             guard try read()?.space == keys.space,
@@ -46,6 +52,7 @@ private struct PersonalKeychain {
 @MainActor
 final class PeopleController: ObservableObject {
     @Published private(set) var library = PersonalLibrary()
+    @Published private(set) var workspaceID = UUID()
     @Published private(set) var authorized = false
     @Published private(set) var unlocked = false
     @Published private(set) var status = ""
@@ -68,10 +75,20 @@ final class PeopleController: ObservableObject {
     private var generation = UUID()
     private var worker: Task<Void, Never>?
     private var rerun = false
-    private var keychain: PersonalKeychain { PersonalKeychain(account: scope) }
+    private let preferences: UserDefaults
+    private let storage: (String) -> any PersonalKeyStorage
+    private var keychain: any PersonalKeyStorage { storage(scope) }
+    private var lockKey: String { "people.locked." + scope }
+    var manuallyLocked: Bool { preferences.bool(forKey: lockKey) }
     var device: UUID? { client.flatMap { UUID(uuidString: $0.deviceId) } }
     var connected: Bool { !local && client?.baseURL.scheme == "https" }
-    var canErase: Bool { local || (connected && keys?.registration == nil && !devices.isEmpty) }
+    var canErase: Bool { keys != nil && (local || (connected && keys?.registration == nil && !devices.isEmpty)) }
+
+    init(preferences: UserDefaults = .standard,
+         storage: @escaping (String) -> any PersonalKeyStorage = { PersonalKeychain(account: $0) }) {
+        self.preferences = preferences
+        self.storage = storage
+    }
 
     func configure(root: URL, client: SyncClient?, local: Bool) {
         let home = NSHomeDirectory() + "/"
@@ -83,7 +100,13 @@ final class PeopleController: ObservableObject {
         lock()
         scope = account; self.client = connection; self.local = local
         directory = root.appendingPathComponent("Private", isDirectory: true)
-        authorized = UserDefaults.standard.bool(forKey: "people.device." + scope)
+        authorized = preferences.bool(forKey: "people.device." + scope)
+        workspaceID = UUID()
+    }
+    func lockManually() {
+        guard authorized else { return }
+        preferences.set(true, forKey: lockKey)
+        lock()
     }
     func lock() {
         generation = UUID()
@@ -95,33 +118,43 @@ final class PeopleController: ObservableObject {
     }
     private func mark(_ enabled: Bool) {
         authorized = enabled
-        UserDefaults.standard.set(enabled, forKey: "people.device." + scope)
+        preferences.set(enabled, forKey: "people.device." + scope)
+        preferences.removeObject(forKey: lockKey)
     }
     private func authenticate() async throws {
         let context = LAContext()
         guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁本人设备上的私人资料") else { throw PersonalError.locked }
     }
 
-    func unlock(pairing: String? = nil, create: Bool = false) async {
-        guard !busy, !unlocked, let directory else { return }
+    func openIfNeeded() async {
+        guard !manuallyLocked else { return }
+        await unlock()
+    }
+
+    func unlock(pairing: String? = nil) async {
+        guard !busy, let directory, pairing == nil ? !unlocked : !authorized else { return }
         let run = generation
+        message = nil
         busy = true
         defer { if run == generation { busy = false } }
         do {
-            try await authenticate()
+            if manuallyLocked || pairing != nil { try await authenticate() }
             guard run == generation else { return }
             var identity: PersonalKeys
             if let saved = try keychain.read() {
                 identity = saved
-            } else {
-                if let pairing {
-                    guard connected else { throw PersonalError.connection }
-                    identity = try PersonalKeys(pairing: pairing)
-                } else if create { identity = PersonalKeys() }
-                else { mark(false); throw PersonalError.locked }
+            } else if let pairing {
+                guard connected else { throw PersonalError.connection }
+                identity = try PersonalKeys(pairing: pairing)
                 // Persist the credential before a request, so a lost join response is retryable.
-                try keychain.save(identity)
+                try keychain.save(identity, replacing: false)
+                unlocked = false
                 mark(true)
+            } else {
+                // Opening a new device must leave it free to pair with an existing space.
+                guard !authorized else { throw PersonalError.device }
+                unlocked = true
+                return
             }
             if identity.registration == "join" {
                 guard let client else { throw PersonalError.connection }
@@ -143,25 +176,43 @@ final class PeopleController: ObservableObject {
         } catch { if run == generation { message = error.localizedDescription } }
     }
 
+    // Keep the device pairable if the first edit or backup fails validation.
+    private func write<T>(_ operation: (PersonalJournal) throws -> T) throws -> T {
+        if let journal { return try operation(journal) }
+        guard unlocked, !authorized, let directory else { throw PersonalError.locked }
+        let identity = PersonalKeys()
+        let store = try PersonalJournal(directory: directory, keys: identity)
+        let result = try operation(store)
+        do { try keychain.save(identity, replacing: false) }
+        catch {
+            try? store.eraseLocal()
+            throw error
+        }
+        keys = identity
+        journal = store
+        mark(true)
+        return result
+    }
+
     @discardableResult func save(_ items: [PersonalItem], resolving: Set<UUID> = []) -> Bool {
-        guard let journal, unlocked else { return false }
+        guard unlocked, !busy else { return false }
         do {
-            library = try journal.commit(items, resolving: resolving)
+            library = try write { try $0.commit(items, resolving: resolving) }
             drafts.removeAll { draft in items.contains(where: { $0.id == draft.id }) }
             message = nil
             if !receipts.isEmpty { loadReceipts() }
             synchronize()
             return true
         } catch {
-            if let latest = try? journal.snapshot() { library = latest }
+            if let latest = try? journal?.snapshot() { library = latest }
             message = error.localizedDescription
             return false
         }
     }
     func storeDraft(_ item: PersonalItem) {
-        guard unlocked, let journal else { return }
+        guard unlocked, !busy else { return }
         do {
-            try journal.draft(item)
+            try write { try $0.draft(item) }
             drafts.removeAll { $0.id == item.id }
             drafts.insert(item, at: 0)
         } catch { message = "无法保存本机草稿。" }
@@ -200,7 +251,7 @@ final class PeopleController: ObservableObject {
     }
     func clearArchive() { archive = nil }
     func restore(from url: URL, recovery: String) async {
-        guard !busy, unlocked, let journal else { return }
+        guard !busy, unlocked else { return }
         let run = generation
         busy = true
         defer { if generation == run { busy = false } }
@@ -210,7 +261,7 @@ final class PeopleController: ObservableObject {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            library = try journal.restore(data: data, recovery: recovery)
+            library = try write { try $0.restore(data: data, recovery: recovery) }
             message = nil
             busy = false
             synchronize()
@@ -291,6 +342,7 @@ final class PeopleController: ObservableObject {
             try journal.eraseLocal()
             keychain.remove(space: keys.space)
             lock(); mark(false)
+            await openIfNeeded()
         } catch { if generation == run { message = "删除未完成，请确认连接后重试。" } }
     }
     func revoke(_ id: UUID) async {
@@ -323,6 +375,20 @@ struct PersonalPrivacy: ViewModifier {
     }
 }
 
+/// Open only when a people screen is in use. Returning from background clears
+/// transient state, but a deliberate lock always requires an explicit unlock.
+struct PeopleAccess: ViewModifier {
+    @EnvironmentObject private var people: PeopleController
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content.modifier(PersonalPrivacy())
+            .task(id: phase == .active ? people.workspaceID : nil) {
+                if phase == .active { await people.openIfNeeded() }
+            }
+    }
+}
+
 struct PersonalSettings: View {
     @EnvironmentObject private var people: PeopleController
     @State private var code = ""
@@ -331,12 +397,22 @@ struct PersonalSettings: View {
     var body: some View {
         Form {
             if people.unlocked {
-                Section("当前设备") {
-                    Text(people.status)
-                    if let device = people.device { Text("本机 · " + String(device.uuidString.prefix(8))) }
-                    Button("立即锁定") { people.lock() }
+                if people.authorized {
+                    Section("当前设备") {
+                        Text(people.status)
+                        if let device = people.device { Text("本机 · " + String(device.uuidString.prefix(8))) }
+                        Button("立即锁定") { people.lockManually() }
+                    }
+                } else if people.connected {
+                    Section("加入已有空间") {
+                        Text("其他设备已有记录？先在那台设备上选择「授权另一台设备」，再在这里输入配对码。")
+                        SecureField("配对码", text: $code)
+                        Button("配对") { let input = code; code = ""; Task { await people.unlock(pairing: input) } }.disabled(code.isEmpty || people.busy)
+                    }
+                } else {
+                    Text("找人记录保存在本机。要在设备间同步，请先打开家庭图书馆。")
                 }
-                if people.connected {
+                if people.authorized && people.connected {
                     Section("授权的设备") {
                         ForEach(people.devices.filter { $0 != people.device }, id: \.self) { id in
                             HStack {
@@ -371,24 +447,13 @@ struct PersonalSettings: View {
                     Toggle("允许逐次确认脱敏片段", isOn: $people.allowExternal)
                     if people.allowExternal { Text("仅本次解锁有效。每次发送前还要确认接收方与片段。") }
                 }
-            } else if people.authorized {
-                Button("解锁私人空间") { Task { await people.unlock() } }.disabled(people.busy)
-            } else {
-                Section("本人专用") {
-                    Text(people.connected ? "使用本机身份验证启用。已有私人空间时，请从已授权设备获取配对码。" : "当前资料库仅在本机使用。要在 Mac 和 iPhone 间同步，请先打开家庭图书馆。")
-                    Button("在本机建立私人空间") { Task { await people.unlock(create: true) } }.disabled(people.busy)
-                }
-                if people.connected {
-                    Section("加入已有空间") {
-                        SecureField("配对码", text: $code)
-                        Button("配对") { let input = code; code = ""; Task { await people.unlock(pairing: input) } }.disabled(code.isEmpty || people.busy)
-                    }
-                }
+            } else if !people.busy {
+                Button(people.manuallyLocked ? "解锁找人" : "打开找人") { Task { await people.unlock() } }
             }
             if let message = people.message { Text(message).foregroundStyle(.red) }
             if people.busy { ProgressView() }
         }
-        .formStyle(.grouped).navigationTitle("私人空间").modifier(PersonalPrivacy())
+        .formStyle(.grouped).navigationTitle("找人 · 设备与备份").modifier(PeopleAccess())
         .onDisappear { people.invitation = nil; people.clearArchive(); code = "" }
         .alert("撤销这台设备的授权？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { id in
             Button("取消", role: .cancel) {}

@@ -50,7 +50,6 @@ struct PDFReaderActions {
 }
 
 struct ShelfActions {
-    let peopleEnabled: Bool
     let navigate: (ShelfTab) -> Void
     let search: () -> Void
     let newFolder: () -> Void
@@ -90,7 +89,7 @@ struct LibraryActionCommands: Commands {
                 Button("文件夹", systemImage: "folder") { shelf.navigate(.folders) }.keyboardShortcut("2")
                 Button("笔记", systemImage: "square.and.pencil") { shelf.navigate(.notes) }.keyboardShortcut("3")
                 Button("找书", systemImage: "building.columns") { shelf.navigate(.discover) }.keyboardShortcut("4")
-                if shelf.peopleEnabled { Button("人物", systemImage: "person.2") { shelf.navigate(.people) }.keyboardShortcut("5") }
+                Button("找人", systemImage: "person.2") { shelf.navigate(.people) }.keyboardShortcut("5")
                 Divider()
                 Button("新建笔记", systemImage: "square.and.pencil", action: shelf.newNote)
                     .keyboardShortcut("n", modifiers: [.command, .option])

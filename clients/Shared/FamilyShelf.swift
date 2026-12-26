@@ -221,7 +221,7 @@ enum ShelfTab: CaseIterable {
         case .folders: ("文件夹", "folder")
         case .notes: ("笔记", "square.and.pencil")
         case .discover: ("找书", "building.columns")
-        case .people: ("人物", "person.2")
+        case .people: ("找人", "person.2")
         }
     }
     @MainActor func destination(in model: AppModel) -> String {
@@ -232,7 +232,6 @@ enum ShelfTab: CaseIterable {
 struct FamilyShelf<Add: View, Actions: View>: View {
     @EnvironmentObject private var people: PeopleController
     @State private var peopleQuery = ""
-    private var visibleTabs: [ShelfTab] { ShelfTab.allCases.filter { $0 != .people || people.authorized } }
     @ObservedObject var model: AppModel
     @ObservedObject var acquisition: ExternalAcquisitionStore
     let active: Bool
@@ -352,12 +351,11 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             revision = current
             if case .topic(let id) = filter, !snapshot.topics.contains(where: { $0.id == id }) { filter = .all }
         }
-        .onChange(of: people.authorized) { if !people.authorized && route == .people { navigate(.books) } }
         .onChange(of: people.unlocked) { if !people.unlocked { peopleQuery = ""; people.selected = nil } }
         .onChange(of: active) { if !active { focused = false } }
         #if os(macOS)
         .focusedSceneValue(\.activeShelf, active && details == nil && !creatingFolder && !newTopic && !advanced && !choosingFolder
-            ? ShelfActions(peopleEnabled: people.authorized, navigate: navigate, search: {
+            ? ShelfActions(navigate: navigate, search: {
                 searching = true
                 focused = true
             }, newFolder: {
@@ -494,7 +492,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8).padding(.vertical, 26)
             ScrollView {
                 VStack(spacing: 3) {
-                    ForEach(visibleTabs, id: \.self) { row($0) }
+                    ForEach(ShelfTab.allCases, id: \.self) { row($0) }
                     ReadingRail(index: index, current: route == .books && !hasQuery && custom == nil ? filter : nil) { value in
                         navigate(.books)
                         choose(value)
@@ -570,7 +568,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            ForEach(visibleTabs, id: \.self) { tab($0) }
+            ForEach(ShelfTab.allCases, id: \.self) { tab($0) }
         }
         .padding(.vertical, 8)
         .overlay(alignment: .top) { Divider() }

@@ -93,6 +93,7 @@ struct PeopleBrowser: View {
     @State private var circle = ""
     @State private var distribution: PersonDistribution?
     @State private var tools = false
+    @State private var pairing = false
     @State private var editor: PersonalItem?
     private var visible: [PersonalItem] {
         people.library.matching(query).filter { (city.isEmpty || $0.city == city) && (circle.isEmpty || $0.circle == circle) }
@@ -102,18 +103,31 @@ struct PeopleBrowser: View {
         Group {
             if !people.unlocked {
                 VStack(spacing: 18) {
-                    Image(systemName: "lock").font(.largeTitle)
-                    Button("解锁人物") { Task { await people.unlock() } }.buttonStyle(InkButtonStyle(prominent: true)).disabled(people.busy)
+                    if people.busy || (!people.manuallyLocked && people.message == nil) {
+                        ProgressView()
+                    } else {
+                        Image(systemName: people.manuallyLocked ? "lock" : "person.2").font(.largeTitle)
+                        Button(people.manuallyLocked ? "解锁找人" : "重新打开") { Task { await people.unlock() } }
+                            .buttonStyle(InkButtonStyle(prominent: true))
+                    }
                     if let message = people.message { Text(message) }
                 }.padding(.top, 90)
             } else if people.library.matching("").isEmpty {
                 VStack(spacing: 20) {
-                    Image(systemName: "person.2").font(.largeTitle)
+                    Image(systemName: "person.2.fill").font(.largeTitle)
+                        .foregroundStyle(LibraryPalette.pine).frame(width: 84, height: 84)
+                        .background(LibraryPalette.panel, in: Circle())
                     Text("记下你认识的第一个人").font(.custom("Songti SC Bold", size: 24))
                     Text("一句话就够了，想起更多时再补上。").foregroundStyle(LibraryPalette.muted)
-                    Button("记一笔") { people.presentingCapture = true }.buttonStyle(InkButtonStyle(prominent: true))
-                    Button("手动新建") { editor = PersonalItem(.person, title: "") }
-                    Button("记录与待整理") { tools = true }
+                    HStack(spacing: 12) {
+                        Button("记一笔") { people.presentingCapture = true }.buttonStyle(InkButtonStyle(prominent: true))
+                        Button("手动新建") { editor = PersonalItem(.person, title: "") }.buttonStyle(InkButtonStyle())
+                    }
+                    if !people.authorized && people.connected {
+                        Button("从其他设备配对") { pairing = true }.foregroundStyle(LibraryPalette.pine)
+                    } else if people.authorized {
+                        Button("记录与待整理") { tools = true }
+                    }
                 }.padding(.top, 68)
             } else if wide {
                 HStack(alignment: .top, spacing: 28) {
@@ -131,8 +145,16 @@ struct PeopleBrowser: View {
             } else { roster }
         }
         .frame(maxWidth: .infinity, alignment: .top)
-        .modifier(PersonalPrivacy())
+        .modifier(PeopleAccess())
         .onChange(of: query) { people.selected = nil }
+        .sheet(isPresented: $pairing) {
+            NavigationStack {
+                PersonalSettings()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("完成") { pairing = false } }
+                    }
+            }.frame(minWidth: 320, idealWidth: 480, minHeight: 360, idealHeight: 540)
+        }
         .onChange(of: people.unlocked) { if !people.unlocked { tools = false; editor = nil; city = ""; circle = "" } }
         .sheet(item: $distribution) { mode in
             if people.unlocked {
@@ -199,7 +221,7 @@ struct PeopleBrowser: View {
                     .background(wide && (people.selected ?? contacts.first?.id) == person.id ? LibraryPalette.selected : .clear, in: RoundedRectangle(cornerRadius: 11))
             }
             Text(people.status).font(.caption).foregroundStyle(LibraryPalette.muted).padding(.vertical, 10)
-            Button("锁定人物") { people.lock() }.font(.callout)
+            Button("锁定人物") { people.lockManually() }.font(.callout)
         }
     }
 }

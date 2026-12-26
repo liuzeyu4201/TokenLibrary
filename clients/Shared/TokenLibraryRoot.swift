@@ -52,7 +52,7 @@ private func libraryConnectedClient(url: URL, deviceId: String) -> SyncClient {
 @MainActor
 final class AppModel: ObservableObject {
     static let defaultServerAddress = HomeServer.bundled?.address ?? "http://127.0.0.1:8080"
-    let people = PeopleController()
+    let people: PeopleController
     let homeServer: HomeServer?
     var usesOnDemandMedia: Bool { client?.downloadsBodies == false }
     var connectedSyncBanner: String { usesOnDemandMedia ? "已连接，正在同步目录…" : "已连接，正在同步资料与附件…" }
@@ -208,6 +208,7 @@ final class AppModel: ObservableObject {
          makeClient: @escaping @Sendable (URL, String) -> SyncClient = { libraryConnectedClient(url: $0, deviceId: $1) }) throws {
         let preferences=suppliedPreferences ?? Self.defaultPreferences
         self.preferences=preferences
+        people = PeopleController(preferences: preferences)
         appearanceStore=AppearanceStore(defaults:preferences)
         self.homeLogin = Self.verificationDirectory == nil ? homeLogin : nil
         username=self.homeLogin?.username ?? preferences.string(forKey:"connection.username") ?? "token"
@@ -1824,14 +1825,7 @@ struct LibraryView: View {
         }
         .onChange(of: model.store.root) { notesBook = nil; returnBookID = nil }
         .sheet(isPresented: $settingsPresented) {
-            NavigationStack {
-                SettingsView(model: model, acquisition: acquisition)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { settingsPresented = false }.keyboardShortcut(.cancelAction)
-                        }
-                    }
-            }.frame(minWidth: 320, idealWidth: 540, minHeight: 400, idealHeight: 560)
+            SettingsSheet(model: model, acquisition: acquisition)
         }
     }
 
@@ -3029,97 +3023,220 @@ enum AppRelease {
     }
 }
 
-struct SettingsView: View {
+struct SettingsSheet: View {
     @ObservedObject var model: AppModel
     @ObservedObject var acquisition: ExternalAcquisitionStore
     @Environment(\.dismiss) private var dismiss
+
     var body: some View {
+        NavigationStack {
+            #if os(macOS)
+            VStack(spacing: 0) {
+                HStack {
+                    Text("设置").font(.title2.bold()).foregroundStyle(LibraryPalette.ink)
+                    Spacer()
+                    Button("完成") { dismiss() }
+                        .buttonStyle(InkButtonStyle(prominent: true)).keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 20).frame(height: 56)
+                Divider()
+                settingsContent
+            }
+            .background(LibraryPalette.paper)
+            #else
+            settingsContent
+                .navigationTitle("设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+            #endif
+        }
+        #if os(macOS)
+        .frame(minWidth: 490, idealWidth: 560, minHeight: 460, idealHeight: 620)
+        #endif
+    }
+
+    private var settingsContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                settingsGroup("资料库") {
-                    NavigationLink { ExternalSourcesManageView(model: model, acquisition: acquisition) } label: { Label("外置书源", systemImage: "building.columns") }
-                    NavigationLink { TrashView(model: model) } label: { Label("回收站", systemImage: "trash") }
-                    NavigationLink { ConflictResolutionView(model: model) } label: { Label("冲突与恢复草稿", systemImage: "arrow.triangle.branch") }
-                    if model.session != nil {
-                        if model.isLocalWorkspace {
-                            Button("打开已同步的资料库") { dismiss(); model.showConnectedLibrary() }
-                        } else {
-                            Button("只看这台设备") { dismiss(); model.showLocalLibrary() }
-                        }
+            VStack(spacing: 18) {
+                account
+                group("资料库") {
+                    link("同步与存储", "arrow.triangle.2.circlepath", detail: storageMode) {
+                        StorageSettings(model: model) { dismiss() }
                     }
-                }
-                settingsGroup("隐私") {
-                    NavigationLink { PersonalSettings() } label: { Label("私人空间", systemImage: "lock") }
-                }
-                settingsGroup("账号") {
-                    Text(model.username).font(.body.weight(.semibold)).foregroundStyle(LibraryPalette.ink)
-                    Text("两端共用这一个账号，不提供注册。").font(.callout).foregroundStyle(LibraryPalette.muted)
-                    if model.session != nil {
-                        Button("退出登录") { model.logout() }.buttonStyle(InkButtonStyle())
-                    } else {
-                        Button("登录并同步") { dismiss(); model.showConnection() }.buttonStyle(InkButtonStyle(prominent: true))
+                    separator
+                    link("外置书源", "building.columns") {
+                        ExternalSourcesManageView(model: model, acquisition: acquisition)
                     }
+                    separator
+                    link("找人", "person.2", detail: "设备与备份") { PersonalSettings() }
+                    separator
+                    link("冲突与恢复草稿", "arrow.triangle.branch") { ConflictResolutionView(model: model) }
+                    separator
+                    link("回收站", "trash") { TrashView(model: model) }
                 }
-                if !model.isLocalWorkspace && model.session != nil {
-                    DisclosureGroup("文件存储") {
-                        Text(model.usesOnDemandMedia ? "按需下载" : "完整同步").font(.body.weight(.semibold))
-                        Text(model.usesOnDemandMedia
-                             ? "原件保存在服务器。打开或手动下载后可离线阅读。全文检索覆盖本机已索引的内容。"
-                             : "原件保存在服务器。这台设备也会下载文件，方便离线阅读和全文检索。")
-                            .font(.callout).foregroundStyle(LibraryPalette.muted)
-                        Text("本机同步副本不计入服务器备份。").font(.callout).foregroundStyle(LibraryPalette.muted)
-                    }
-                    DisclosureGroup("这台设备上的资料") {
-                        Text("复制到已同步的资料库，这台设备上的原件保留。再复制一次会多一份。")
-                            .font(.callout).foregroundStyle(LibraryPalette.muted)
-                        Button("复制到已同步的资料库") { model.copyLocalDocumentsToConnectedLibrary() }
-                            .buttonStyle(InkButtonStyle())
-                            .disabled(model.syncing)
-                    }
+                group("外观") {
+                    appearance
+                    separator
+                    HStack(spacing: 10) {
+                        label("书架主题", "books.vertical")
+                        Spacer()
+                        ShelfScenePicker().pickerStyle(.menu).labelsHidden().fixedSize()
+                    }.padding(.horizontal, 16).frame(minHeight: 48)
                 }
-                settingsGroup("风格") {
-                    Picker("风格", selection: Binding(
-                        get: { model.appearance },
-                        set: { model.setAppearance($0) }
-                    )) {
-                        ForEach(AppearanceStyle.allCases, id: \.self) { style in
-                            Text(style.rawValue).tag(style)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    ShelfScenePicker().pickerStyle(.menu)
+                Text("TokenLibrary  ·  \(AppRelease.display)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(LibraryPalette.muted)
+            }
+            .frame(maxWidth: 600)
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+        .background(LibraryPalette.paper)
+    }
+
+    private var storageMode: String {
+        if model.isLocalWorkspace { return "仅本机" }
+        if model.session == nil { return "离线" }
+        return model.usesOnDemandMedia ? "按需下载" : "完整同步"
+    }
+
+    private var account: some View {
+        HStack(spacing: 13) {
+            Image(systemName: model.session == nil ? "person" : "person.fill")
+                .font(.title2).foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(LibraryPalette.evergreen.gradient, in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.session == nil ? "未登录" : model.username)
+                    .font(.headline).foregroundStyle(LibraryPalette.ink).lineLimit(1)
+                Text(model.isLocalWorkspace ? "正在使用本机资料库" : model.syncStatusLine)
+                    .font(.callout).foregroundStyle(LibraryPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if model.session != nil {
+                Button("退出登录") { dismiss(); model.logout() }.buttonStyle(InkButtonStyle())
+            } else {
+                Button("登录并同步") { dismiss(); model.showConnection() }.buttonStyle(InkButtonStyle(prominent: true))
+            }
+        }
+        .padding(16)
+        .background(LinearGradient(colors: [LibraryPalette.selected, LibraryPalette.panel],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var appearance: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                label("显示模式", "circle.lefthalf.filled").fixedSize()
+                Spacer()
+                modePicker.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                label("显示模式", "circle.lefthalf.filled")
+                modePicker
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 48)
+    }
+
+    private var modePicker: some View {
+        Picker("显示模式", selection: Binding(get: { model.appearance }, set: model.setAppearance)) {
+            ForEach(AppearanceStyle.allCases, id: \.self) { style in Text(style.rawValue).tag(style) }
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+
+    private var separator: some View {
+        Divider().padding(.leading, 50)
+    }
+
+    private func label(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.body.weight(.medium))
+                .foregroundStyle(LibraryPalette.pine).frame(width: 22).accessibilityHidden(true)
+            Text(title).font(.body.weight(.medium)).foregroundStyle(LibraryPalette.ink)
+        }
+    }
+
+    private func link<Destination: View>(_ title: String, _ symbol: String, detail: String = "",
+                                         @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            HStack(spacing: 8) {
+                label(title, symbol)
+                Spacer(minLength: 0)
+                if !detail.isEmpty { Text(detail).font(.callout) }
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+            }
+            .foregroundStyle(LibraryPalette.muted)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle()).shelfHighlight()
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(LibraryPalette.muted)
+                .padding(.leading, 6).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { content() }
+                .background(LibraryPalette.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(LibraryPalette.muted.opacity(0.14))
+                        .allowsHitTesting(false)
                 }
-                DisclosureGroup("版本") {
-                    Text(AppRelease.display).font(.body.monospacedDigit()).foregroundStyle(LibraryPalette.ink)
+        }
+    }
+}
+
+private struct StorageSettings: View {
+    @ObservedObject var model: AppModel
+    let closeSettings: () -> Void
+
+    var body: some View {
+        Form {
+            Section("连接与同步") {
+                LabeledContent("服务器") {
+                    Text(model.server.isEmpty ? "尚未配置" : model.server).textSelection(.enabled)
                 }
-                DisclosureGroup("连接与提交") {
-                    Text(model.server.isEmpty ? "尚未配置服务器" : model.server)
-                        .font(.body).foregroundStyle(LibraryPalette.ink).textSelection(.enabled)
-                    Text("待提交 \(model.pendingCount) 项").foregroundStyle(LibraryPalette.muted)
-                    Text("资料先保存到本机，联网时自动同步。维护或连接失败时可继续编辑。")
+                LabeledContent("待提交", value: "\(model.pendingCount) 项")
+                if model.session != nil && !model.isLocalWorkspace {
+                    Button(model.syncing ? "正在同步…" : "现在同步一次") { model.requestSync() }
+                        .disabled(model.syncing)
+                }
+                Text("资料先保存到本机，联网时自动同步。连接失败时可继续编辑。")
+                    .font(.callout).foregroundStyle(LibraryPalette.muted)
+            }
+            if !model.isLocalWorkspace && model.session != nil {
+                Section("文件存储") {
+                    Text(model.usesOnDemandMedia ? "按需下载" : "完整同步").font(.headline)
+                    Text(model.usesOnDemandMedia
+                         ? "原件保存在服务器。打开或手动下载后可离线阅读。全文检索覆盖本机已索引的内容。"
+                         : "原件保存在服务器。这台设备也会下载文件，方便离线阅读和全文检索。")
+                    Text("本机同步副本不计入服务器备份。").font(.callout).foregroundStyle(LibraryPalette.muted)
+                }
+                Section("这台设备上的资料") {
+                    Text("复制后保留本机原件。再次复制会产生重复的资料。")
                         .font(.callout).foregroundStyle(LibraryPalette.muted)
-                    if model.session != nil {
-                        Button(model.syncing ? "正在同步…" : "现在同步一次") { model.requestSync() }
-                            .buttonStyle(InkButtonStyle())
-                            .disabled(model.syncing)
+                    Button("复制到已同步的资料库") { model.copyLocalDocumentsToConnectedLibrary() }
+                        .disabled(model.syncing)
+                }
+            }
+            if model.session != nil {
+                Section("切换资料库") {
+                    if model.isLocalWorkspace {
+                        Button("打开已同步的资料库") { closeSettings(); model.showConnectedLibrary() }
+                    } else {
+                        Button("只看这台设备") { closeSettings(); model.showLocalLibrary() }
                     }
                 }
             }
-            .padding(24)
-            .frame(maxWidth: 520, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(LibraryPalette.paper)
-        .navigationTitle("设置")
-    }
-
-    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline).foregroundStyle(LibraryPalette.ink)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .formStyle(.grouped)
+        .navigationTitle("同步与存储")
     }
 }
 

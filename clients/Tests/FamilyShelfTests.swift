@@ -4,14 +4,88 @@ import LibraryCore
 @testable import LibraryUI
 
 final class FamilyShelfTests: XCTestCase {
+    private final class TestKeys: PersonalKeyStorage {
+        var saved: PersonalKeys?
+        func read() throws -> PersonalKeys? { saved }
+        func save(_ keys: PersonalKeys, replacing: Bool) throws {
+            guard replacing == (saved != nil) else { throw PersonalError.locked }
+            saved = keys
+        }
+        func remove(space: UUID) { if saved?.space == space { saved = nil } }
+    }
+
+    @MainActor func testPeopleOpenDirectlyAndRemainPairableUntilFirstWrite() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: root.lastPathComponent)
+        }
+        let keys = TestKeys()
+        let controller = PeopleController(preferences: defaults, storage: { _ in keys })
+        controller.configure(root: root, client: nil, local: true)
+        await controller.openIfNeeded()
+        XCTAssertTrue(controller.unlocked)
+        XCTAssertFalse(controller.authorized)
+        XCTAssertFalse(controller.canErase)
+        XCTAssertNil(keys.saved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+
+        XCTAssertFalse(controller.save([PersonalItem(.person, title: "")]))
+        XCTAssertNil(keys.saved)
+        XCTAssertFalse(controller.authorized)
+        let person = PersonalItem(.person, title: "测试人物")
+        XCTAssertTrue(controller.save([person]))
+        let original = try XCTUnwrap(keys.saved)
+        XCTAssertTrue(controller.canErase)
+        controller.lock()
+        await controller.openIfNeeded()
+        XCTAssertEqual(controller.library[person.id]?.title, person.title)
+        XCTAssertEqual(keys.saved, original)
+
+        controller.lockManually()
+        let relaunched = PeopleController(preferences: defaults, storage: { _ in keys })
+        relaunched.configure(root: root, client: nil, local: true)
+        await relaunched.openIfNeeded()
+        XCTAssertTrue(relaunched.manuallyLocked)
+        XCTAssertFalse(relaunched.unlocked)
+        XCTAssertTrue(relaunched.library.items.isEmpty)
+        XCTAssertFalse(relaunched.save([person]))
+    }
+
+    @MainActor func testPeopleFirstDraftSurvivesReopenAndMissingKeysAreNotReplaced() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: root.lastPathComponent)
+        }
+        let keys = TestKeys()
+        let controller = PeopleController(preferences: defaults, storage: { _ in keys })
+        controller.configure(root: root, client: nil, local: true)
+        await controller.openIfNeeded()
+        let draft = PersonalItem(.person, title: "测试草稿")
+        controller.storeDraft(draft)
+        controller.lock()
+        await controller.openIfNeeded()
+        XCTAssertEqual(controller.drafts, [draft])
+        controller.lock()
+        keys.saved = nil
+        await controller.openIfNeeded()
+        XCTAssertFalse(controller.unlocked)
+        XCTAssertNotNil(controller.message)
+        XCTAssertFalse(controller.save([draft]))
+        XCTAssertNil(keys.saved)
+    }
+
     private func book(_ id: String, _ metadata: CatalogMetadata = .init()) throws -> LibraryDocument {
         LibraryDocument(id: id, kind: .pdf, parentId: "root", name: "\(id).pdf", markdown: "",
                         pdfPath: nil, revision: 1, localGeneration: 0, state: "active", purgeAt: nil,
                         status: .synced, annotationsJSON: "[]", metadataJSON: try metadata.json())
     }
 
-    func testThreeDestinationsKeepUnclassifiedFilesAndSeparatePlainNotes() throws {
-        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找书", "人物"])
+    func testShelfDestinationsKeepUnclassifiedFilesAndSeparatePlainNotes() throws {
+        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找书", "找人"])
         var recent = CatalogMetadata()
         recent.importedAt = Date(timeIntervalSince1970: 40)
         recent.inbox = true
