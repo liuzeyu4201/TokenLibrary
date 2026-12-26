@@ -1,12 +1,13 @@
 import { Crepe } from '@milkdown/crepe';
-import { insert, callCommand } from '@milkdown/kit/utils';
+import { insert } from '@milkdown/kit/utils';
 import { editorViewCtx, parserCtx } from '@milkdown/kit/core';
 import { Slice } from '@milkdown/kit/prose/model';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { configureImageDescriptions, installImageDescriptions, prepareReadImageDescriptions } from './images.js';
 import { updateSourceValue } from './source-selection.js';
-import { updateRichDocument } from './rich-updates.js';
-import { toggleStrongCommand, toggleEmphasisCommand, wrapInHeadingCommand, wrapInBulletListCommand, linkSchema } from '@milkdown/kit/preset/commonmark';
+import { guardListSelection, updateRichDocument } from './rich-updates.js';
+import { linkSchema } from '@milkdown/kit/preset/commonmark';
+import { bindToolbar, showMode, observeRichEditor, applyFormat } from './toolbar.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
@@ -24,26 +25,36 @@ const source = document.getElementById('source');
 const rich = document.getElementById('rich');
 const preview = document.getElementById('preview');
 const status = document.getElementById('status');
-const footer = document.querySelector('footer');
+const saveState = document.getElementById('save-state');
+const retrySave = document.getElementById('retry-save');
 const errorBox = document.getElementById('error');
-function presentStatus(text) {
-  status.textContent = text;
-  if (!window.webkit || !footer) return;
-  const retry = document.getElementById('retry-save');
-  const help = document.getElementById('source-keyboard-help');
-  const needsBar = (retry && !retry.hidden) || (help && !help.hidden) || /失败|冲突/.test(text);
-  footer.hidden = !needsBar;
-}
-if (window.webkit && footer) footer.hidden = true;
 let markdown = '', mode = 'edit', crepe, ready = false, suppress = false, readOnly = false;
 let renderVersion = 0, diagramId = 0, richDiagramRequest = 0, pendingReplace, richMarkdown = '', saveFailed = false;
 let editBase = '', saveInFlight = null, saveSequence = 0, hasConflict = false;
+let richSaveTimer, confirmationTimer;
 let sourceComposing = false, deferredSourceRefresh = null;
 let sourceTabExitArmed = false;
 const pendingMedia = new Set();
 const uploads = new Map();
 const showError = error => { errorBox.textContent = error?.message || String(error); errorBox.hidden = false; };
 const clearError = () => { errorBox.hidden = true; errorBox.textContent = ''; };
+function presentStatus(state, text) {
+  if (saveState.dataset.state === state && status.textContent === text) return;
+  saveState.classList.remove('confirmed');
+  saveState.dataset.state = state;
+  status.textContent = text;
+  retrySave.hidden = state !== 'failed';
+}
+function refreshSaveStatus() {
+  if (saveFailed) return presentStatus('failed', '保存失败');
+  if (sourceComposing) return presentStatus('saving', '输入中…');
+  if (pendingMedia.size) return presentStatus('saving', '正在插入图片…');
+  if (!window.webkit?.messageHandlers?.tlSave) return presentStatus('preview', '预览未保存');
+  if (saveInFlight || richSaveTimer) return presentStatus('saving', '保存中…');
+  if (hasConflict) return presentStatus('conflict', '冲突草稿已保存');
+  if (markdown !== editBase) return presentStatus('saving', '未保存');
+  presentStatus('saved', '已保存到本机');
+}
 const notify = value => {
   markdown = value;
   // The hidden source box is only kept in sync while source mode is visible.
@@ -51,14 +62,15 @@ const notify = value => {
   // deletion inside a paragraph makes that diff scan the paragraph character
   // by character. Source mode already holds the typed value.
   if (mode === 'source') updateSourceValue(source,value);
-  presentStatus(sourceComposing ? '输入法正在组合文字…' : window.webkit ? '正在保存到本机…' : '浏览器预览 · 内容尚未写入资料库');
   sendSave();
   window.dispatchEvent(new CustomEvent('tl-change', {detail: value}));
 };
 function sendSave() {
-  if (!window.webkit?.messageHandlers?.tlSave || sourceComposing || saveInFlight || saveFailed || markdown === editBase) return;
-  saveInFlight = {requestId: ++saveSequence, baseMarkdown: editBase, proposedMarkdown: markdown};
-  native('tlSave', saveInFlight);
+  if (window.webkit?.messageHandlers?.tlSave && !sourceComposing && !saveInFlight && !saveFailed && markdown !== editBase) {
+    saveInFlight = {requestId: ++saveSequence, baseMarkdown: editBase, proposedMarkdown: markdown};
+    native('tlSave', saveInFlight);
+  }
+  refreshSaveStatus();
 }
 // One request at a time keeps each subsequent edit based on the text it actually
 // followed, even when the native store merges an intervening remote change.
@@ -67,13 +79,11 @@ window.tlSaveResult = (requestId, ok, canonical, message, durableConflict = fals
   const submitted = saveInFlight.proposedMarkdown;
   saveInFlight = null;
   // Capture the final rich transaction before an acknowledgement can replace it.
-  if (mode === 'edit' && ready) {
-    const current = crepe.getMarkdown();
-    if (current !== richMarkdown) { richMarkdown = current; markdown = current; }
-  }
-  window.tlSaved(ok, message, durableConflict);
+  captureRichChanges();
+  recordSaveResult(ok, message, durableConflict);
   if (!ok) {
     if (durableConflict && markdown !== submitted) sendSave();
+    else refreshSaveStatus();
     window.dispatchEvent(new Event('tl-save-result'));return;
   }
   if (markdown === submitted && !sourceComposing) {
@@ -86,12 +96,15 @@ window.tlSaveResult = (requestId, ok, canonical, message, durableConflict = fals
   sendSave();
   window.dispatchEvent(new Event('tl-save-result'));
 };
-window.tlSaved = (ok, message, durableConflict = false) => {
+function recordSaveResult(ok, message, durableConflict) {
   saveFailed = !ok && !durableConflict;hasConflict = durableConflict;
-  document.getElementById('retry-save').hidden = ok || durableConflict;
-  presentStatus(ok ? (sourceComposing ? '输入法正在组合文字…' : '已保存到本机') : durableConflict ? '冲突草稿已保存到本机' : '保存失败 · 内容仍在编辑器中');
   if (!ok) showError(message || '请保留当前页面并重试保存。');
   else clearError();
+}
+window.tlSaved = (ok, message, durableConflict = false) => {
+  recordSaveResult(ok, message, durableConflict);
+  if (ok && !window.webkit?.messageHandlers?.tlSave) presentStatus('saved', '已保存到本机');
+  else refreshSaveStatus();
 };
 mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
   maxTextSize: 100000, maxEdges: 1000, theme: 'neutral', htmlLabels: false });
@@ -181,26 +194,36 @@ function setRich(value) {
   } catch (error) { showError(`排版编辑无法载入，源码仍保留：${error.message}`); switchMode('source'); }
   finally { suppress = false; }
 }
+// Show pending edits immediately. Serialize after a typing pause, or synchronously
+// when a shortcut, mode switch or native acknowledgement needs the current text.
+function scheduleRichSave() {
+  if (!ready || suppress || mode !== 'edit') return;
+  clearTimeout(richSaveTimer);
+  richSaveTimer = setTimeout(flushRichChanges, 200);
+  refreshSaveStatus();
+}
+function captureRichChanges() {
+  if (!ready || suppress || mode !== 'edit') return false;
+  clearTimeout(richSaveTimer);
+  richSaveTimer = undefined;
+  const current = crepe.getMarkdown();
+  if (current === richMarkdown) return false;
+  richMarkdown = current;
+  markdown = current;
+  return true;
+}
 function flushRichChanges() {
-  if (ready && !suppress && mode === 'edit') {
-    const current = crepe.getMarkdown();
-    if (current !== richMarkdown) { richMarkdown = current;notify(current); }
-  }
+  if (captureRichChanges()) notify(markdown);
+  else refreshSaveStatus();
   return markdown;
 }
-const modePicker = document.getElementById('mode-picker');
-const insertMenu = document.getElementById('insert-menu');
 function switchMode(next) {
   if (readOnly && next !== 'read') return;
   sourceTabExitArmed = false;
   flushRichChanges();
   mode = next;
   rich.hidden = next !== 'edit'; source.hidden = next !== 'source'; preview.hidden = next !== 'read';
-  document.getElementById('source-keyboard-help').hidden = next !== 'source';
-  presentStatus(status.textContent);
-  document.getElementById('format-tools').hidden = next === 'read';
-  modePicker.value = next;
-  insertMenu.open = false;
+  showMode(next, readOnly, ready && crepe.editor);
   if (next === 'edit') setRich(markdown);
   if (next === 'source') updateSourceValue(source,markdown);
   if (next === 'read') renderPreview().catch(showError);
@@ -218,7 +241,11 @@ window.tlFlushEdit = async () => {
     await new Promise(requestAnimationFrame);
   }
   flushRichChanges();
-  if (saveFailed) { saveFailed=false;sendSave(); }
+  if (saveFailed) {
+    saveFailed = false;
+    clearError();
+    sendSave();
+  }
   // Do not assume an in-flight proposal succeeded before closing/exporting.
   while (saveInFlight) {
     await new Promise((resolve,reject) => {
@@ -227,8 +254,29 @@ window.tlFlushEdit = async () => {
       window.addEventListener('tl-save-result',done,{once:true});
     });
   }
-  return {baseMarkdown:editBase,proposedMarkdown:markdown,saved:!sourceComposing && !saveFailed && !hasConflict};
+  return {baseMarkdown:editBase,proposedMarkdown:markdown,saved:!sourceComposing && !saveFailed && !hasConflict && markdown === editBase};
 };
+let manualSavePending = false;
+async function saveNow() {
+  if (manualSavePending || sourceComposing) return;
+  manualSavePending = true;
+  try {
+    const result = await window.tlFlushEdit();
+    if (result.saved && saveState.dataset.state === 'saved') {
+      clearTimeout(confirmationTimer);
+      saveState.classList.add('confirmed');
+      confirmationTimer = setTimeout(() => saveState.classList.remove('confirmed'), 1400);
+    }
+  } catch (error) { showError(error); }
+  finally { manualSavePending = false; }
+}
+retrySave.onclick = saveNow;
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 's') return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat && !event.isComposing && !readOnly) saveNow();
+}, true);
 window.addEventListener('pagehide', flushRichChanges);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushRichChanges(); });
 window.tlSetMarkdown = value => {
@@ -243,16 +291,13 @@ window.tlSetMarkdown = value => {
   if (/<!--\/?tl:|<(?:script|style|iframe)\b/i.test(value)) switchMode('source');
   else setRich(value);
   if (mode === 'read') renderPreview().catch(showError);
-  presentStatus(window.webkit ? '已载入本机内容' : '浏览器预览 · 内容尚未写入资料库');
+  refreshSaveStatus();
 };
 window.tlAcceptUpdate = (value, expected) => {
   if (sourceComposing) { deferredSourceRefresh={value,expected};return false; }
   if (saveFailed || hasConflict || saveInFlight) return false;
-  const pendingInput = mode === 'edit' && ready && crepe.getMarkdown() !== richMarkdown;
-  if (pendingInput || markdown !== editBase || (expected !== undefined && markdown !== expected)) {
-    if (pendingInput) { richMarkdown=crepe.getMarkdown();notify(richMarkdown); }
-    return false;
-  }
+  if (captureRichChanges()) { notify(markdown); return false; }
+  if (markdown !== editBase || (expected !== undefined && markdown !== expected)) return false;
   window.tlSetMarkdown(value); return true;
 };
 window.tlSetPreview = enabled => switchMode(enabled ? 'read' : 'edit');
@@ -263,7 +308,6 @@ window.tlSetReadOnly = enabled => {
   flushRichChanges();
   readOnly=enabled;
   source.readOnly=enabled;
-  modePicker.disabled = enabled;
   switchMode(enabled ? 'read' : 'edit');
 };
 window.tlFind = text => {
@@ -280,7 +324,11 @@ window.tlAttachmentResult = (id, path, error) => {
 function upload(file) {
   const operation=uploadFile(file);
   pendingMedia.add(operation);
-  return operation.finally(()=>pendingMedia.delete(operation));
+  refreshSaveStatus();
+  return operation.finally(()=>{
+    pendingMedia.delete(operation);
+    requestAnimationFrame(refreshSaveStatus);
+  });
 }
 async function uploadFile(file) {
   if (!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)) throw new Error('图片支持 PNG、JPEG、WebP 和 GIF。');
@@ -314,7 +362,7 @@ function insertMarkdown(value, block = false) {
     crepe.editor.action(ctx => ctx.get(editorViewCtx).focus());
   }
 }
-source.addEventListener('compositionstart', () => { sourceTabExitArmed=false;sourceComposing=true; });
+source.addEventListener('compositionstart', () => { sourceTabExitArmed=false;sourceComposing=true;refreshSaveStatus(); });
 source.addEventListener('compositionend', () => {
   sourceComposing=false;
   const deferred=deferredSourceRefresh;deferredSourceRefresh=null;
@@ -338,32 +386,16 @@ source.addEventListener('keydown', event => {
   sourceTabExitArmed=false;
   if (!navigate) { event.preventDefault(); insertMarkdown('    '); }
 });
-modePicker.addEventListener('change', () => switchMode(modePicker.value));
-document.addEventListener('click', event => {
-  if (!insertMenu.contains(event.target) || event.target.closest('button')) insertMenu.open = false;
-});
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && insertMenu.open) {
-    insertMenu.open = false;
-    insertMenu.querySelector('summary').focus();
-  }
-});
-const commands = {bold: toggleStrongCommand, italic: toggleEmphasisCommand, heading: wrapInHeadingCommand, list: wrapInBulletListCommand};
 const sourceFormats = {bold:['**','**'], italic:['*','*'], heading:['## ',''], list:['- ','']};
-document.querySelectorAll('[data-command]').forEach(button => {
-  button.addEventListener('mousedown', event => event.preventDefault());
-  button.addEventListener('click', () => {
-    if (readOnly) return;
-    const name = button.dataset.command;
-    if (mode === 'source') {
-      const [start,end] = sourceFormats[name], selection = source.value.slice(source.selectionStart,source.selectionEnd);
-      insertMarkdown(start + (selection || '文字') + end);
-    } else if (ready) { crepe.editor.action(callCommand(commands[name].key, name === 'heading' ? 2 : undefined)); crepe.editor.action(ctx => ctx.get(editorViewCtx).focus()); }
-  });
+bindToolbar(switchMode, name => {
+  if (readOnly || mode === 'read') return;
+  if (mode === 'source') {
+    const [start,end] = sourceFormats[name], selection = source.value.slice(source.selectionStart,source.selectionEnd);
+    insertMarkdown(start + (selection || '文字') + end);
+  } else if (ready) applyFormat(crepe.editor, name);
 });
 document.getElementById('insert-diagram').onclick = () => insertMarkdown('\n```mermaid\nflowchart LR\n  A[问题] --> B[研究]\n  B --> C[结论]\n```\n');
 document.getElementById('insert-math').onclick = () => insertMarkdown('\n$$\nE = mc^2\n$$\n');
-document.getElementById('retry-save').onclick = () => { saveFailed=false;notify(markdown); };
 document.getElementById('insert-image').onclick = () => document.getElementById('image-file').click();
 document.getElementById('image-file').onchange = async event => {
   const file = event.target.files[0]; if (!file) return;
@@ -407,20 +439,16 @@ async function start() {
       }};
     });
   });
-  crepe.on(listener => listener.markdownUpdated((ctx, value) => {
-    // Parser initialization and remote updates must never autosave normalized source.
-    if (!ready || suppress || mode !== 'edit') return;
-    if (value === richMarkdown) return;
-    richMarkdown = value;
-    notify(value);
-  }));
+  observeRichEditor(crepe.editor, scheduleRichSave);
   await crepe.create();
   installImageDescriptions(crepe.editor);
+  guardListSelection(crepe.editor);
   ready = true;
   rich.querySelector('.ProseMirror')?.setAttribute('aria-label', '笔记正文');
   rich.querySelector('.ProseMirror')?.setAttribute('role', 'textbox');
   rich.querySelector('.ProseMirror')?.setAttribute('aria-multiline', 'true');
   if (pendingReplace !== undefined) { const value=pendingReplace;pendingReplace=undefined;setRich(value); }
+  if (!window.webkit?.messageHandlers?.tlSave) refreshSaveStatus();
   window.tlEditorReady = true; native('tlReady', true); window.dispatchEvent(new Event('tl-ready'));
 }
 start().catch(error => {showError(`编辑器启动失败，可继续编辑源码：${error.message}`);switchMode('source');native('tlReady',true);});

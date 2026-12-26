@@ -9,7 +9,7 @@ async function openSource(page) {
     window.changes = [];
     window.addEventListener('tl-change', event => window.changes.push(event.detail));
   }, original);
-  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
+  await page.getByRole('radio', {name:'源码'}).check();
   const source = page.getByRole('textbox', { name: 'Markdown 源码' });
   await source.focus();
   await page.keyboard.press('ControlOrMeta+End');
@@ -30,15 +30,12 @@ test('source keyboard Tab indents but Shift-Tab leaves without editing', async (
 
 test('source keyboard Escape then Tab exits forward once and preserves the draft', async ({ page }) => {
   const source = await openSource(page);
-  // A real error control after the editor gives forward traversal an in-page
-  // destination. This uses the public failure callback, not a synthetic sentinel.
-  await page.evaluate(() => window.tlSaved(false, '合成保存失败'));
   await page.keyboard.press('Escape');
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: '重试保存', exact: true })).toBeFocused();
+  await expect(source).not.toBeFocused();
   await expect(source).toHaveValue(original);
   expect(await page.evaluate(() => window.changes)).toEqual([]);
-  await page.keyboard.press('Shift+Tab');
+  await source.focus();
   await expect(source).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(source).toBeFocused();
@@ -53,11 +50,11 @@ test('source keyboard escape is cleared by typing, blur, mode changes, remote up
     if (reset === 'typing') {
       await page.keyboard.type('x'); expected += 'x';
     } else if (reset === 'blur') {
-      await page.getByRole('combobox',{name:'编辑模式'}).focus();
+      await page.getByRole('radio',{name:'源码'}).focus();
       await source.focus();
     } else if (reset === 'mode') {
-      await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
-      await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'源码'});
+      await page.getByRole('radio', {name:'阅读'}).check();
+      await page.getByRole('radio', {name:'源码'}).check();
       await source.focus();
     } else if (reset === 'remote') {
       expected = original.replace('Keyboard route', 'Remote keyboard route');
@@ -92,12 +89,15 @@ test('source keyboard Escape during composition remains available to the input m
   await expect(source).toHaveValue(original + '    ');
 });
 
-test('source keyboard escape route is discoverable without changing the saved body', async ({ page }) => {
+test('source has no footer instructions and the toolbar status persists in reading mode', async ({ page }) => {
   const source = await openSource(page);
-  await expect(source).toHaveAccessibleDescription(/Esc 后按 Tab 可离开源码区/);
-  await expect(page.locator('#source-keyboard-help')).toBeVisible();
-  await page.getByRole('combobox', {name:'编辑模式'}).selectOption({label:'阅读'});
-  await expect(page.locator('#source-keyboard-help')).toBeHidden();
+  await expect(source).toHaveAccessibleDescription('');
+  await expect(page.locator('footer, #source-keyboard-help')).toHaveCount(0);
+  const status = page.locator('.editor-toolbar #status');
+  await expect(status).toHaveText('预览未保存');
+  await expect(status).toBeVisible();
+  await page.getByRole('radio', {name:'阅读'}).check();
+  await expect(status).toBeVisible();
   expect(await page.evaluate(() => window.tlGetMarkdown())).toBe(original);
   expect(await page.evaluate(() => window.changes)).toEqual([]);
 });

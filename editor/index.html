@@ -9,33 +9,65 @@
 </head>
 <body>
   <header class="editor-toolbar">
-    <select id="mode-picker" aria-label="编辑模式">
-      <option value="edit">排版</option>
-      <option value="read">阅读</option>
-      <option value="source">源码</option>
-    </select>
+    <div id="mode-picker" role="radiogroup" aria-label="编辑模式">
+      <label>
+        <input type="radio" name="mode" value="edit" checked>
+        <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L21 6a1.5 1.5 0 0 0 0-2l-1-1a1.5 1.5 0 0 0-2 0L5 16zM13 20h8"/></svg>排版</span>
+      </label>
+      <label>
+        <input type="radio" name="mode" value="read">
+        <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5Q17 3 12 6v14"/></svg>阅读</span>
+      </label>
+      <label>
+        <input type="radio" name="mode" value="source">
+        <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>源码</span>
+      </label>
+    </div>
     <div id="format-tools" role="toolbar" aria-label="文本格式">
-      <button type="button" data-command="heading" aria-label="二级标题">H2</button>
-      <button type="button" data-command="bold" aria-label="加粗"><b>B</b></button>
-      <button type="button" data-command="italic" aria-label="斜体"><i>I</i></button>
-      <button type="button" data-command="list" aria-label="无序列表">列表</button>
+      <button type="button" data-command="heading" aria-label="二级标题" title="二级标题">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v14M3 12h9m0-7v14m4-7a2.5 2.5 0 1 1 4.5 1.5L16 19h5.5"/></svg>
+      </button>
+      <button type="button" data-command="bold" aria-label="加粗" title="加粗">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.1" d="M7 5h6.5a3.4 3.4 0 1 1 0 6.8H7m6.5 0h1a3.6 3.6 0 1 1 0 7.2H7V5"/></svg>
+      </button>
+      <button type="button" data-command="italic" aria-label="斜体" title="斜体">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5h9M5 19h9m.5-14-5 14"/></svg>
+      </button>
+      <button type="button" data-command="list" aria-label="无序列表" title="无序列表">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12"/><path stroke-width="3.4" d="M3.5 6h.1M3.5 12h.1M3.5 18h.1"/></svg>
+      </button>
       <details id="insert-menu">
-        <summary>插入</summary>
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>插入<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
         <div>
-          <button type="button" id="insert-image">图片</button>
-          <button type="button" id="insert-math">公式</button>
-          <button type="button" id="insert-diagram">流程图</button>
+          <button type="button" id="insert-image">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9.5" r="1.5"/><path d="m6 20 9-9 6 6"/></svg>图片
+          </button>
+          <button type="button" id="insert-math">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4H5l8 8-8 8h14v-3"/></svg>公式
+          </button>
+          <button type="button" id="insert-diagram">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="6" rx="1.5"/><rect x="2" y="16" width="7" height="5" rx="1.5"/><rect x="15" y="16" width="7" height="5" rx="1.5"/><path d="M12 9v3.5M5.5 16v-3.5h13V16"/></svg>流程图
+          </button>
         </div>
       </details>
+    </div>
+    <div id="save-state" data-state="loading">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path class="check" d="m8 12 2.7 2.7 5.5-5.5"/>
+        <path class="warning" d="M12 7v6m0 3.5v.1"/>
+        <path class="clock" d="M12 7v5l3 2"/>
+      </svg>
+      <span id="status" role="status" aria-atomic="true">正在载入…</span>
+      <button type="button" id="retry-save" aria-label="重试保存" hidden>重试</button>
     </div>
   </header>
   <p id="error" role="alert" hidden></p>
   <main>
     <div id="rich"></div>
-    <textarea id="source" aria-label="Markdown 源码" aria-describedby="source-keyboard-help" spellcheck="false" hidden></textarea>
+    <textarea id="source" aria-label="Markdown 源码" spellcheck="false" hidden></textarea>
     <article id="preview" aria-label="笔记阅读预览" hidden></article>
   </main>
-  <footer><span id="source-keyboard-help" hidden>Tab 缩进；Shift-Tab 向前移焦；Esc 后按 Tab 可离开源码区。</span><span id="status" aria-live="polite">正在准备编辑器…</span><button type="button" id="retry-save" hidden>重试保存</button></footer>
   <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
   <script src="editor.js"></script>
 </body>

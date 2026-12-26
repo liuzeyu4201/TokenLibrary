@@ -1,4 +1,25 @@
 import { matchingSegments, textReplacements } from './source-selection.js';
+import { editorViewCtx } from '@milkdown/kit/core';
+
+// Milkdown 7.22.2 replays the selection captured when a list item mounts on
+// the next frame. Typing immediately after creating or refreshing a list can
+// move the caret in the meantime. Keep that guard local to the list view so
+// normal selection changes and checkbox edits still reach ProseMirror.
+export function guardListSelection(editor) {
+  editor.action(ctx => {
+    const view = ctx.get(editorViewCtx);
+    const create = view.props.nodeViews?.list_item;
+    if (!create) return;
+    const listView = Object.create(view);
+    listView.dispatch = tr => {
+      if (tr.selectionSet && !tr.docChanged && !tr.selection.eq(view.state.selection)) return;
+      view.dispatch(tr);
+    };
+    view.setProps({nodeViews: {...view.props.nodeViews, list_item(node, _, ...rest) {
+      return create(node, listView, ...rest);
+    }}});
+  });
+}
 
 // Preserve ProseMirror's own selection/bookmark mapping by changing only the
 // affected ranges. Replacing 0...doc.size treats every caret as deleted, even
