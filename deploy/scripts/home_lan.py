@@ -179,7 +179,7 @@ http {{
         ssl_certificate_key server.key;
         ssl_protocols TLSv1.2 TLSv1.3;
         client_max_body_size 52m;
-        location ~ ^/(health/(live|ready)$|api/v1/(ai|auth|meta|sync|objects|conflicts|uploads|blobs|trash|ws)(/|$)) {{
+        location ~ ^/(health/(live|ready)$|api/v1/(ai|auth|meta|sync|objects|conflicts|uploads|blobs|trash|sources|external-downloads|ws)(/|$)) {{
             proxy_pass http://127.0.0.1:8080;
             proxy_http_version 1.1;
             proxy_set_header Host {host};

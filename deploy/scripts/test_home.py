@@ -3,6 +3,7 @@ import json
 import os
 import plistlib
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -104,6 +105,11 @@ class HomeNetworkTests(unittest.TestCase):
         self.assertIn("proxy_pass http://127.0.0.1:8080", conf)
         self.assertIn("api/v1/(ai|", conf)
         self.assertIn("|trash|", conf)
+        routes = re.compile(next(line.split()[2] for line in conf.splitlines() if "location ~ " in line))
+        for route in ("sources", "sources/id/search", "external-downloads", "external-downloads/id/retry"):
+            self.assertRegex("/api/v1/" + route, routes)
+        for route in ("sources-private", "external-downloads2", "imports/meta", "test/backup/run"):
+            self.assertNotRegex("/api/v1/" + route, routes)
         self.assertNotIn("imports", conf)
         self.assertNotIn("test", conf)
 
