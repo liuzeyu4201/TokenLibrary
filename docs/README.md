@@ -1,8 +1,10 @@
 # TokenLibrary 文档中心
 
-更新于 2026-12-25。这里按读者和类别指向权威文档，不复制正文。
+更新于 2026-12-26。这里按读者和类别指向权威文档，不复制正文。
 
-Mac 和 iPhone 的[家庭图书馆](product/family-library/README.md)保留「书架」「文件夹」「笔记」三个入口。可[试用精简版](product/family-library/simple.html)或查看[功能取舍与验收](product/family-library/ui-review.md)。
+Mac 和 iPhone 的[家庭图书馆](product/family-library/README.md)现有「书架」「文件夹」「笔记」「找书」四个入口。可[试用早期精简版](product/family-library/simple.html)或查看[功能取舍与验收](product/family-library/ui-review.md)。
+
+「人物」尚在设计阶段。可阅读[产品方案](product/people.md)、[试用交互原型](product/family-library/people.html)或查看[实施与验收计划](plans/people.md)。
 
 ## 按读者
 

@@ -1,0 +1,207 @@
+/* Same paper, ink and pine as LibraryPalette. Only this preview loads these overrides. */
+:root {
+  --muted: #676f66;
+  --rail: clamp(204px,18vw,238px);
+  --gutter: min(56px,4vw);
+  --button: #215649;
+  --hover: #2156490c;
+  --mark: #b36a37;
+  --field: #ffffff8c;
+  --shadow: #182a2430;
+}
+.dark {
+  --bg: #16201e;
+  --panel: #202d28;
+  --ink: #f2f1e9;
+  --muted: #b0beb4;
+  --pine: #a3d5bc;
+  --tint: #314b42;
+  --hair: #35433e;
+  --hover: #a3d5bc0d;
+  --mark: #efb980;
+  --field: #ffffff07;
+  --shadow: #07120e60;
+}
+body { overflow-wrap: anywhere }
+button { touch-action: manipulation }
+#sidebar { padding-inline: 16px }
+#sidebar nav button { padding-inline: 13px; min-height: 43px; gap: 10px }
+#sidebar nav button:not([aria-current]),.brand,.byline,.bigtitle { color: var(--ink) }
+#sidebar nav button:hover:not([aria-current]),.round:hover { background: var(--hover) }
+.brand { height: 88px; padding: 0 8px; gap: 9px; letter-spacing: 0 }
+.who { border-color: var(--hair); padding: 6px 0 }
+#header { min-height: 104px }
+#content { padding-bottom: 34px }
+#header h1 { font-size: 30px }
+.primary { background: var(--button); color: white }
+.soft { background: var(--panel) }
+.soft:hover { background: var(--tint) }
+.round { width: 44px; height: 44px; color: var(--pine) }
+.search { background: var(--panel); color: var(--muted); width: min(272px,29vw); justify-content: flex-start }
+.search:hover { background: var(--tint) }
+.search span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+kbd { border-color: var(--hair); color: inherit; white-space: nowrap }
+.add { width: 98px; padding-inline: 12px; flex: none; white-space: nowrap }
+.hero { width: 100%; justify-content: start; background: var(--panel); gap: 46px; padding: 26px 46px }
+.feature { width: 126px }
+.resume { text-align: left; min-width: 0 }
+.landscape { width: 100%; height: 100%; mask-image: linear-gradient(90deg,transparent,#0001 42%,black) }
+.frost { display: none }
+.start { margin-top: 16px; display: inline-flex; align-items: center }
+.bigtitle { font-size: 34px }
+.section-head { margin: 22px 0 16px; gap: 12px }
+.section-head h2 { margin-right: auto }
+.section-head h2 button { font: inherit; color: inherit; padding: 0; gap: 9px }
+.section-head button { min-height: 44px; color: var(--pine); padding: 0 }
+.section-head:first-child { margin-top: 0 }
+.tile { position: relative; min-width: 0 }
+.tile .book,.book .cover { width: 100% }
+.tile small { padding-right: 30px }
+.tile .round { position: absolute; right: -9px; bottom: -12px }
+.cards { gap: 32px 22px }
+.actions { flex-wrap: wrap }
+.sheet-header { gap: 6px }
+.sheet-header h2 { margin-right: auto }
+.sheet-header .round { background: var(--panel) }
+input,textarea,select { background: var(--field); color: var(--ink) }
+textarea { min-height: 100px }
+button span { min-width: 0 }
+.stack { display: grid; gap: 12px }
+.line,.option,.apart,.flow { display: flex; align-items: center; gap: 12px }
+.line,.option { width: 100%; text-align: left; justify-content: start; padding: 13px 8px; min-height: 52px }
+.line { border-bottom: 1px solid var(--hair) }
+.line:last-child { border-bottom: 0 }
+.line:hover,.option:hover { background: var(--hover) }
+.line>.cover,.mini .cover { width: 42px }
+.line>span:not(.cover,.seal,.note-icon) { flex: 1 }
+.line>svg,.option>svg { color: var(--pine) }
+.line small,.line b { display: block }
+.line b { font-size: 16px; font-weight: 550; line-height: 1.45 }
+.line small { line-height: 1.55; margin-top: 4px }
+.line>small { margin: 0; white-space: nowrap }
+.option { border-radius: 9px; min-height: 48px }
+.option span { flex: 1 }
+.apart { justify-content: space-between }
+.flow { flex-wrap: wrap }
+.action { color: var(--pine); min-height: 44px; font-weight: 550 }
+.rule { border: none; border-top: 1px solid var(--hair); margin: 12px 0 }
+.subhead { color: var(--muted); font-weight: 500; font-size: 14px; margin: 22px 0 5px }
+.quiet { font-size: 13px; color: var(--muted); line-height: 1.65 }
+#feedback:not(:empty) { position: fixed; z-index: 5; bottom: 26px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 92vw; display: flex; align-items: center; padding: 6px 16px;
+  gap: 14px; background: var(--ink); color: var(--bg); box-shadow: 0 7px 24px var(--shadow); border-radius: 12px; min-height: 48px }
+#feedback button { color: var(--tint); font-weight: 600; min-height: 38px; flex: none }
+.dark #feedback button { color: var(--button) }
+
+/* One reading surface. The index becomes a pushed detail view on the phone. */
+.spread { display: grid; grid-template-columns: minmax(264px,32%) minmax(0,1fr); gap: clamp(24px,3vw,48px) }
+.index { min-width: 0 }
+.index .section-head { margin-bottom: 12px }
+.index .section-head h2 { font-size: 21px }
+.index .line { padding: 14px 12px; border: none; border-radius: 11px }
+.index .line>svg { display: none }
+.index .line small { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.index .current .line { background: var(--tint); color: var(--pine) }
+.index .current small { color: var(--pine) }
+.next { background: var(--panel); width: 100%; gap: 10px; text-align: left; padding: 16px; border-radius: 14px; justify-content: start; color: var(--pine) }
+.next:hover { background: var(--tint) }
+.next span { flex: 1 }
+.next b,.next small { display: block }
+.next b { font-weight: 600 }
+.next small { margin-top: 5px; line-height: 1.55; color: var(--ink) }
+.profile { width: 100%; max-width: 780px; margin: 0 auto; padding-bottom: 40px; min-width: 0 }
+.spread .profile { border-left: 1px solid var(--hair); padding-left: clamp(26px,3.5vw,54px) }
+.identity { display: flex; align-items: center; gap: 18px }
+.identity>div { flex: 1 }
+.identity h2 { font-size: 32px; margin-bottom: 4px }
+.identity small { font-size: 14px; line-height: 1.65 }
+.seal,.note-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; font: 600 19px var(--serif); color: var(--pine); background: var(--panel); flex: none }
+.note-icon { height: 55px; border-radius: 5px; border: 1px solid var(--hair) }
+.c0 { background: #cedfd4; color: #284f43 }
+.c1 { background: #efdebd; color: #684125 }
+.c2 { background: #d4e1eb; color: #345069 }
+.c3 { background: #eed7cc; color: #714332 }
+.c4 { background: #dddbe9; color: #4b4968 }
+.identity .seal { width: 68px; height: 68px; font-size: 32px }
+.memory { margin: 23px 0 18px; font-size: 16px; line-height: 1.88 }
+.memory p { margin: 4px 0 }
+.profile .apart,.related .apart { margin-top: 22px; min-height: 44px; border-bottom: 1px solid var(--hair); padding-bottom: 4px }
+.profile h3,.related h3,dialog .apart h3 { font: 700 20px var(--serif) }
+.profile .quiet { padding-top: 14px }
+.commitment { border-radius: 12px; background: var(--panel); padding: 0 7px }
+.commitment b { color: var(--pine) }
+.moment { margin: 18px 0; padding-left: 17px; position: relative; line-height: 1.75 }
+.moment:before { content: ""; position: absolute; left: 0; top: 10px; width: 6px; height: 6px; border-radius: 50%; background: var(--pine); opacity: .54 }
+.moment p { margin-top: 4px }
+.attr { border-bottom: 1px solid var(--hair); padding: 14px 0 }
+.attr span { max-width: 70% }
+.task-text { font-size: 17px; line-height: 1.65; margin: 18px 0 }
+.source { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; padding: 15px; border-radius: 12px; background: var(--panel) }
+.source .cover { width: 52px }
+.source .quiet { margin: 6px 0 0 }
+#copy-status { margin-top: 10px }
+#greeting { min-height: 142px }
+.scopes { display: flex; gap: 8px; overflow: auto }
+.scopes button { color: var(--muted); border-radius: 30px; background: var(--panel); white-space: nowrap; padding: 0 14px; min-height: 36px; font-size: 14px }
+.scopes button.active { color: white; background: var(--button) }
+.edit { display: flex; align-items: center; width: min(58%,480px); min-width: 0 }
+.edit input { min-width: 0; margin: 0; border: none; padding: 0; background: transparent; outline: none; color: var(--ink); font-size: 16px }
+.edit:focus-within { outline: 1px solid var(--pine) }
+body.reading #sidebar,body.reading #tabs { display: none }
+.reading main { margin: 0 auto; max-width: 950px }
+.reading #header { min-height: 80px; justify-content: space-between }
+.reading #header strong { font-weight: 550 }
+.reading article { margin: 4vh auto; max-width: 33em; font: 400 clamp(18px,1.55vw,22px)/2 var(--serif) }
+.reading article h2 { margin: 8px 0 32px; font-size: 1.65em }
+.reading article p { margin: 0 0 1.25em }
+.reading article small { font-family: -apple-system, sans-serif }
+.reading article .line,.related { font: 15px/1.6 -apple-system, sans-serif }
+.reader-foot { max-width: 690px; margin: auto; padding-inline: 0; border-top: 1px solid var(--hair) }
+@media(max-width:1020px) {
+  .spread { display: block }
+  .index .line { padding-inline: 4px; border-radius: 0; border-bottom: 1px solid var(--hair) }
+  .index .line>svg { display: block }
+  .next { padding: 14px 16px }
+}
+@media(max-width:820px) {
+  :root { --rail: 0px; --gutter: 5vw }
+  #header { min-height: 80px }
+  #header h1 { font-size: 22px }
+  #tabs { background: var(--bg); border-color: var(--hair) }
+  #tabs button { color: var(--muted); position: relative; isolation: isolate }
+  #tabs button[aria-current]:before { content: ""; width: min(62px,100%); height: 46px; background: var(--tint); border-radius: 30px; position: absolute; z-index: -1 }
+  .search:not(.edit),.add { width: 44px; height: 44px; justify-content: center }
+  .search:not(.edit) { background: none; padding: 0; color: var(--ink) }
+  .search span,.add span,kbd,.edit~h1,#header:has(.edit) h1 { display: none }
+  .add { border-radius: 50%; padding: 0 }
+  .phone .round { background: none; color: var(--ink) }
+  .edit { flex: 1; padding-inline: 10px; background: var(--panel); justify-content: start }
+  #feedback:not(:empty) { bottom: calc(76px + env(safe-area-inset-bottom)); font-size: 14px }
+  .section-head { margin: 16px 0 10px }
+  .profile .apart,.related .apart { margin-top: 18px }
+  .identity { gap: 14px }
+  .identity .seal { width: 57px; height: 57px; font-size: 27px }
+  .identity h2 { font-size: 26px }
+  .memory { margin: 19px 0; line-height: 1.78 }
+  .hero { padding: 20px 18px; gap: 20px }
+  .feature { width: 89px }
+  .landscape { height: 100%; mask-image: linear-gradient(0deg,#000,transparent 78%) }
+  .bigtitle { font-size: 24px; margin: 8px 0 }
+  .byline { font-size: 12px }
+  .start { min-height: 40px; margin-top: 10px; padding-inline: 16px }
+  .cards { gap: 24px 17px }
+  .tile .round { right: -10px; bottom: -13px }
+  .line { padding: 13px 3px }
+  .action,.primary,.soft { min-height: 44px }
+  .reading article { margin: 2vh auto }
+  .reading #header { min-height: 64px }
+  .scopes button { padding-inline: 10px; font-size: 13px }
+}
+@media(max-width:360px) {
+  .hero { gap: 12px; padding: 16px 12px }
+  .feature { width: 78px }
+  .byline { font-size: 11px }
+  .start { padding-inline: 12px }
+  .scopes { gap: 5px }
+  .scopes button { padding-inline: 7px }
+}
