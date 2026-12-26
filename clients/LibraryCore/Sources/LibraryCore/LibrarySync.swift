@@ -1,6 +1,89 @@
 import Foundation
 
+public struct TrashPurgeSummary: Sendable, Equatable {
+    public let purgedIDs: [String]
+    public let alreadyPurgedIDs: [String]
+    public let localDeletedIDs: [String]
+    public init(purgedIDs: [String], alreadyPurgedIDs: [String], localDeletedIDs: [String]) {
+        self.purgedIDs = purgedIDs
+        self.alreadyPurgedIDs = alreadyPurgedIDs
+        self.localDeletedIDs = localDeletedIDs
+    }
+    public var totalDeletedCount: Int {
+        Set(purgedIDs).union(alreadyPurgedIDs).union(localDeletedIDs).count
+    }
+}
+
 extension SyncClient {
+    /// Permanently deletes trashed items on the server and locally.
+    /// Purely local (never-uploaded) trashed items are cleaned up without hitting the network.
+    @discardableResult
+    public func purgeTrash(ids: [String], store: DocumentStore, rootId requestedRoot: String? = nil) async throws -> TrashPurgeSummary {
+        try await WorkspaceSyncGate.shared.withPermit(key: store.synchronizationKey) {
+            try await self.purgeTrashUnlocked(ids: ids, store: store, rootId: requestedRoot)
+        }
+    }
+
+    private func purgeTrashUnlocked(ids: [String], store: DocumentStore, rootId requestedRoot: String?) async throws -> TrashPurgeSummary {
+        let plan = try store.trashPurgePlan(for: ids)
+        if plan.allIDs.isEmpty {
+            return TrashPurgeSummary(purgedIDs: [], alreadyPurgedIDs: [], localDeletedIDs: [])
+        }
+        if plan.cloudIDs.isEmpty {
+            let localDeleted = try store.permanentlyDeleteLocalTrash(ids: plan.localOnlyIDs)
+            return TrashPurgeSummary(purgedIDs: [], alreadyPurgedIDs: [], localDeletedIDs: localDeleted)
+        }
+        guard sessionToken != nil, let epoch, let libraryId else { throw SyncFailure.http(code: 401) }
+        let origin = try ServerAddress.normalize(baseURL.absoluteString).absoluteString
+        try store.bindWorkspace(server: origin, libraryId: libraryId, rootId: rootId)
+
+        if plan.needsTrashFlush {
+            try await flushPendingUnlocked(store: store, rootId: requestedRoot ?? rootId, skipObjectIDs: Set(plan.localOnlyIDs))
+        }
+
+        var purgedIDs: [String] = []
+        var alreadyPurgedIDs: [String] = []
+        let chunkSize = 1000
+        var offset = 0
+        while offset < plan.cloudIDs.count {
+            try Task.checkCancellation()
+            let end = min(plan.cloudIDs.count, offset + chunkSize)
+            let batch = Array(plan.cloudIDs[offset..<end])
+            offset = end
+
+            let opID = UUID().uuidString.lowercased()
+            let body: JSONValue = .object([
+                "operationId": .string(opID),
+                "epoch": .string(epoch),
+                "ids": .array(batch.map(JSONValue.string))
+            ])
+            var req = try request(path: "/api/v1/trash/purge", method: "POST", auth: true)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(opID, forHTTPHeaderField: "Idempotency-Key")
+            req.httpBody = try body.encoded()
+            let data = try await send(req, retry: true)
+            guard let root = try? JSONDecoder().decode(JSONValue.self, from: data).object,
+                  let payload = root["data"]?.object,
+                  let batchPurged = payload["purgedIds"]?.array?.compactMap(\.string),
+                  let batchAlready = payload["alreadyPurgedIds"]?.array?.compactMap(\.string) else {
+                throw SyncFailure.invalidResponse
+            }
+            try store.applyRemotePurge(ids: batchPurged + batchAlready)
+            purgedIDs.append(contentsOf: batchPurged)
+            alreadyPurgedIDs.append(contentsOf: batchAlready)
+        }
+
+        var localDeleted: [String] = []
+        if !plan.localOnlyIDs.isEmpty {
+            localDeleted = try store.permanentlyDeleteLocalTrash(ids: plan.localOnlyIDs)
+        }
+        // Best-effort incremental catch-up so local cursor advances past our own purge events.
+        if try store.syncValue("initialized") == "1" && store.syncValue("epoch") == epoch {
+            _ = try? await pullChanges(store: store, epoch: epoch)
+        }
+        return TrashPurgeSummary(purgedIDs: purgedIDs, alreadyPurgedIDs: alreadyPurgedIDs, localDeletedIDs: localDeleted)
+    }
+
     /// Every page and receipt is durable independently; concurrent entry points serialize per workspace.
     public func synchronize(store: DocumentStore, rootId requestedRoot: String? = nil) async throws -> SyncSummary {
         try await WorkspaceSyncGate.shared.withPermit(key: store.synchronizationKey) {

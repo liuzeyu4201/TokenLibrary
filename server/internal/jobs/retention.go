@@ -32,8 +32,68 @@ func markUnreferencedBlobs(ctx context.Context, s *store.Store) error {
 		AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id)
 		AND NOT EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id)
 		AND NOT EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id)
-		AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND expires_at>now())`, s.LibID)
+		AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND state<>'complete' AND expires_at>now())`, s.LibID)
 	return err
+}
+
+type PurgeObject struct {
+	ID   uuid.UUID
+	Kind string
+}
+
+// PurgeObjectsTx permanently deletes the given objects inside an already-locked
+// library transaction, removes dependent rows and historical change payloads,
+// and appends one tombstone and change event per object. Callers must update
+// libraries.change_seq, commit tx, and run CollectUnreferencedBlobs.
+func PurgeObjectsTx(ctx context.Context, tx pgx.Tx, libID, epoch uuid.UUID, seq int64, objects []PurgeObject) (int64, error) {
+	for _, o := range objects {
+		id := o.ID
+		statements := []string{
+			`UPDATE blobs SET unreferenced_at=now()-interval '2 days' WHERE id IN (SELECT blob_id FROM blob_refs WHERE owner_id=$1 OR (owner_kind='conflict' AND owner_id IN(SELECT id FROM conflicts WHERE object_id=$1))) OR id IN(SELECT pdf_blob_id FROM documents WHERE object_id=$1 AND pdf_blob_id IS NOT NULL) OR id IN(SELECT pdf_blob_id FROM annotations WHERE document_id=$1 AND pdf_blob_id IS NOT NULL)`,
+			`DELETE FROM blob_refs WHERE owner_id=$1 OR (owner_kind='conflict' AND owner_id IN(SELECT id FROM conflicts WHERE object_id=$1))`,
+			`DELETE FROM conflict_drafts WHERE conflict_id IN(SELECT id FROM conflicts WHERE object_id=$1)`,
+			`DELETE FROM conflicts WHERE object_id=$1`,
+			`UPDATE sync_snapshots SET state='expired' WHERE id IN(SELECT snapshot_id FROM sync_snapshot_items WHERE item_id=$1)`,
+			`DELETE FROM sync_snapshot_items WHERE item_id=$1`,
+			`UPDATE operations SET result_json=jsonb_build_object('status','gone','objectId',object_id::text),conflict_ids='[]'::jsonb WHERE object_id=$1`,
+			`DELETE FROM annotations WHERE document_id=$1`,
+			`DELETE FROM revisions WHERE object_id=$1`,
+			`DELETE FROM documents WHERE object_id=$1`,
+			`DELETE FROM objects WHERE id=$1`,
+		}
+		for _, q := range statements {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return seq, err
+			}
+		}
+		// Preserve cursors while removing purged bodies from old change manifests.
+		if _, err := tx.Exec(ctx, `UPDATE changes SET event_manifest=jsonb_set(event_manifest,'{objects}',coalesce((SELECT jsonb_agg(item) FROM jsonb_array_elements(coalesce(event_manifest->'objects','[]'::jsonb)) item WHERE item->>'id'<>$2),'[]'::jsonb)) WHERE library_id=$1 AND event_manifest->'objects' @> jsonb_build_array(jsonb_build_object('id',$2::text))`, libID, id.String()); err != nil {
+			return seq, err
+		}
+		seq++
+		if _, err := tx.Exec(ctx, `INSERT INTO tombstones(library_id,object_id,kind,purged_at,purge_seq) VALUES($1,$2,$3,now(),$4) ON CONFLICT(library_id,object_id) DO NOTHING`, libID, id, o.Kind, seq); err != nil {
+			return seq, err
+		}
+		manifest, _ := json.Marshal(map[string]any{"objects": []any{}, "deletedIds": []string{id.String()}})
+		if _, err := tx.Exec(ctx, `INSERT INTO changes(library_id,epoch,seq,event_manifest) VALUES($1,$2,$3,$4::jsonb)`, libID, epoch, seq, string(manifest)); err != nil {
+			return seq, err
+		}
+	}
+	return seq, nil
+}
+
+// CollectUnreferencedBlobs removes unreferenced original files from disk and
+// deletes their blob rows. It returns ErrBusy if a backup or another exclusive
+// retention pass is active; the background retention loop will catch up later.
+func CollectUnreferencedBlobs(ctx context.Context, s *store.Store) error {
+	if err := ValidateRoots(s.Cfg.DataRoot, s.Cfg.BackupRoot); err != nil {
+		return err
+	}
+	if !s.Writes.TryLock() {
+		return ErrBusy
+	}
+	defer s.Writes.Unlock()
+	return collectBlobs(ctx, s)
 }
 
 func PurgeExpired(ctx context.Context, s *store.Store) (int, error) {
@@ -64,14 +124,10 @@ func purgeExpiredLocked(ctx context.Context, s *store.Store) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	type expiredObject struct {
-		id   uuid.UUID
-		kind string
-	}
-	objects := []expiredObject{}
+	objects := []PurgeObject{}
 	for rows.Next() {
-		var o expiredObject
-		if err = rows.Scan(&o.id, &o.kind); err != nil {
+		var o PurgeObject
+		if err = rows.Scan(&o.ID, &o.Kind); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -81,40 +137,11 @@ func purgeExpiredLocked(ctx context.Context, s *store.Store) (int, error) {
 	if err = rows.Err(); err != nil {
 		return 0, err
 	}
-	for _, o := range objects {
-		id := o.id
-		statements := []string{
-			`UPDATE blobs SET unreferenced_at=now()-interval '2 days' WHERE id IN (SELECT blob_id FROM blob_refs WHERE owner_id=$1 OR owner_kind='conflict' AND owner_id IN(SELECT id FROM conflicts WHERE object_id=$1)) OR id IN(SELECT pdf_blob_id FROM documents WHERE object_id=$1)`,
-			`DELETE FROM blob_refs WHERE owner_id=$1 OR owner_kind='conflict' AND owner_id IN(SELECT id FROM conflicts WHERE object_id=$1)`,
-			`DELETE FROM conflict_drafts WHERE conflict_id IN(SELECT id FROM conflicts WHERE object_id=$1)`,
-			`DELETE FROM conflicts WHERE object_id=$1`,
-			`UPDATE sync_snapshots SET state='expired' WHERE id IN(SELECT snapshot_id FROM sync_snapshot_items WHERE item_id=$1)`,
-			`DELETE FROM sync_snapshot_items WHERE item_id=$1`,
-			`UPDATE operations SET result_json=jsonb_build_object('status','gone','objectId',object_id::text),conflict_ids='[]'::jsonb WHERE object_id=$1`,
-			`DELETE FROM annotations WHERE document_id=$1`,
-			`DELETE FROM revisions WHERE object_id=$1`,
-			`DELETE FROM documents WHERE object_id=$1`,
-			`DELETE FROM objects WHERE id=$1`,
-		}
-		for _, q := range statements {
-			if _, err = tx.Exec(ctx, q, id); err != nil {
-				return 0, err
-			}
-		}
-		// Preserve cursors while removing expired bodies from old change manifests.
-		if _, err = tx.Exec(ctx, `UPDATE changes SET event_manifest=jsonb_set(event_manifest,'{objects}',coalesce((SELECT jsonb_agg(item) FROM jsonb_array_elements(coalesce(event_manifest->'objects','[]'::jsonb)) item WHERE item->>'id'<>$2),'[]'::jsonb)) WHERE library_id=$1 AND event_manifest->'objects' @> jsonb_build_array(jsonb_build_object('id',$2::text))`, s.LibID, id.String()); err != nil {
-			return 0, err
-		}
-		seq++
-		if _, err = tx.Exec(ctx, `INSERT INTO tombstones(library_id,object_id,kind,purged_at,purge_seq) VALUES($1,$2,$3,now(),$4) ON CONFLICT(library_id,object_id) DO NOTHING`, s.LibID, id, o.kind, seq); err != nil {
-			return 0, err
-		}
-		manifest, _ := json.Marshal(map[string]any{"objects": []any{}, "deletedIds": []string{id.String()}})
-		if _, err = tx.Exec(ctx, `INSERT INTO changes(library_id,epoch,seq,event_manifest) VALUES($1,$2,$3,$4::jsonb)`, s.LibID, epoch, seq, string(manifest)); err != nil {
-			return 0, err
-		}
-	}
 	if len(objects) > 0 {
+		seq, err = PurgeObjectsTx(ctx, tx, s.LibID, epoch, seq, objects)
+		if err != nil {
+			return 0, err
+		}
 		if _, err = tx.Exec(ctx, `UPDATE libraries SET change_seq=$2 WHERE id=$1`, s.LibID, seq); err != nil {
 			return 0, err
 		}
@@ -133,7 +160,7 @@ func collectBlobs(ctx context.Context, s *store.Store) error {
 	if err := markUnreferencedBlobs(ctx, s); err != nil {
 		return err
 	}
-	rows, err := s.Pool.Query(ctx, `UPDATE blobs b SET state='deleting' WHERE library_id=$1 AND (state='deleting' OR unreferenced_at<=now()-interval '1 day') AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND expires_at>now()) RETURNING id`, s.LibID)
+	rows, err := s.Pool.Query(ctx, `UPDATE blobs b SET state='deleting' WHERE library_id=$1 AND (state='deleting' OR unreferenced_at<=now()-interval '1 day') AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM documents WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM annotations WHERE pdf_blob_id=b.id) AND NOT EXISTS(SELECT 1 FROM uploads WHERE blob_id=b.id AND state<>'complete' AND expires_at>now()) RETURNING id`, s.LibID)
 	if err != nil {
 		return err
 	}

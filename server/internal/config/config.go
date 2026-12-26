@@ -30,6 +30,7 @@ type Config struct {
 	BackupTimezone     string
 	BackupTimeout      time.Duration
 	RetentionInterval  time.Duration
+	TrashRetentionDays int
 	DBMaxConns         int32
 	LogLevel           string
 	TestHooks          bool
@@ -46,6 +47,16 @@ func (c Config) BackupsEnabled() bool {
 	return c.BackupEnabled == nil || *c.BackupEnabled
 }
 
+// TrashRetention returns how long trashed items are kept before automatic purge.
+// Defaults to 7 days when unset (e.g. direct struct construction in tests).
+func (c Config) TrashRetention() time.Duration {
+	days := c.TrashRetentionDays
+	if days <= 0 {
+		days = 7
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
 func Load() (Config, error) {
 	backupEnabled := parseBoolDefault(os.Getenv("BACKUP_ENABLED"), true)
 	c := Config{
@@ -57,10 +68,11 @@ func Load() (Config, error) {
 		AdminPasswordHash: os.Getenv("ADMIN_PASSWORD_HASH"),
 		PublicBaseURL:     os.Getenv("PUBLIC_BASE_URL"),
 		BackupEnabled:     &backupEnabled,
-		BackupTime:        getenv("BACKUP_TIME", "03:00"),
-		BackupTimezone:    getenv("BACKUP_TIMEZONE", "Asia/Shanghai"),
-		RetentionInterval: 5 * time.Minute,
-		DBMaxConns:        6,
+		BackupTime:         getenv("BACKUP_TIME", "03:00"),
+		BackupTimezone:     getenv("BACKUP_TIMEZONE", "Asia/Shanghai"),
+		RetentionInterval:  5 * time.Minute,
+		TrashRetentionDays: 7,
+		DBMaxConns:         6,
 		LogLevel:          getenv("LOG_LEVEL", "info"),
 		TestHooks:         os.Getenv("TOKENLIBRARY_TEST_HOOKS") == "1",
 		HomeAPI:           os.Getenv("TOKENLIBRARY_HOME_API") == "1",
@@ -85,6 +97,13 @@ func Load() (Config, error) {
 		if ri, err := time.ParseDuration(raw); err == nil && ri >= time.Second {
 			c.RetentionInterval = ri
 		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("TRASH_RETENTION_DAYS")); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days < 1 {
+			return c, fmt.Errorf("TRASH_RETENTION_DAYS must be a positive integer")
+		}
+		c.TrashRetentionDays = days
 	}
 	if raw := strings.TrimSpace(os.Getenv("DB_MAX_CONNS")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {

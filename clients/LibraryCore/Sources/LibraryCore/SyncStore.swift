@@ -93,18 +93,23 @@ extension DocumentStore {
     }
 
     public func finishRemoteSnapshot(presentIds: Set<String>, cursor: Int64, epoch: String) throws {
-        try db.write { db in
+        let mediaToRemove: [URL] = try db.write { db in
             let known = Set(try String.fetchAll(db, sql: "SELECT id FROM remote_documents"))
-            for id in known.subtracting(presentIds) { try applyTombstone(id, db: db) }
+            var candidates = LocalMediaReferences()
+            for id in known.subtracting(presentIds) {
+                try applyTombstone(id, db: db, candidates: &candidates)
+            }
             for (key, value) in [("cursor", String(cursor)), ("epoch", epoch), ("initialized", "1")] {
                 try db.execute(sql: "INSERT OR REPLACE INTO sync_state(key,value) VALUES (?,?)", arguments: [key, value])
             }
+            return try collectUnreferencedMediaForDeletion(candidates: candidates, db: db)
         }
+        removeUnreferencedMediaFiles(mediaToRemove)
     }
 
     /// All documents, tombstones, indexes and the cursor for this page commit together.
     public func applyRemoteBatch(_ snapshots: [DocumentSnapshot], deletedIds: [String], cursor: Int64, epoch: String, fullSnapshot: Bool = false) throws {
-        try db.write { db in
+        let mediaToRemove: [URL] = try db.write { db in
             let oldCursor = try String.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key='cursor'").flatMap(Int64.init) ?? 0
             guard fullSnapshot || cursor >= oldCursor else { throw SyncFailure.invalidResponse }
             var removed = Set(deletedIds)
@@ -124,11 +129,16 @@ extension DocumentStore {
                 }
             }
             for snapshot in snapshots { try applyPulled(snapshot, db: db) }
-            for id in removed { try applyTombstone(id, db: db) }
+            var candidates = LocalMediaReferences()
+            for id in removed {
+                try applyTombstone(id, db: db, candidates: &candidates)
+            }
             for (key, value) in [("cursor", String(cursor)), ("epoch", epoch), ("initialized", "1")] {
                 try db.execute(sql: "INSERT OR REPLACE INTO sync_state(key,value) VALUES (?,?)", arguments: [key, value])
             }
+            return try collectUnreferencedMediaForDeletion(candidates: candidates, db: db)
         }
+        removeUnreferencedMediaFiles(mediaToRemove)
     }
 
     func applyPulled(_ snapshot: DocumentSnapshot, db: Database) throws {
@@ -321,13 +331,51 @@ extension DocumentStore {
         }
     }
 
+    /// Applies a server-confirmed manual permanent delete locally, recording tombstones
+    /// and removing unreferenced local media files.
+    public func applyRemotePurge(ids: [String]) throws {
+        let unique = Array(Set(ids.filter { !$0.isEmpty })).sorted()
+        guard !unique.isEmpty else { return }
+        let mediaToRemove: [URL] = try db.write { db in
+            var candidates = LocalMediaReferences()
+            let deletedAt = ISO8601DateFormatter().string(from: Date())
+            for id in unique {
+                if let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) {
+                    candidates.formUnion(mediaReferences(for: mapDoc(row)))
+                }
+                if let remoteJSON = try String.fetchOne(db, sql: "SELECT snapshot_json FROM remote_documents WHERE id=?", arguments: [id]) {
+                    candidates.formUnion(mediaReferences(forSnapshotJSON: remoteJSON))
+                }
+                try db.execute(sql: "DELETE FROM operation_rejections WHERE operation_id IN (SELECT operation_id FROM pending_operations WHERE object_id=?)", arguments: [id])
+                try db.execute(sql: "DELETE FROM pending_operations WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM sync_conflicts WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM working_documents WHERE id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM search_chunks WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM search_index_state WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM search_fts WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM remote_documents WHERE id=?", arguments: [id])
+                try db.execute(sql: "INSERT OR REPLACE INTO remote_tombstones(id,deleted_at) VALUES (?,?)", arguments: [id, deletedAt])
+            }
+            return try collectUnreferencedMediaForDeletion(candidates: candidates, db: db)
+        }
+        removeUnreferencedMediaFiles(mediaToRemove)
+    }
+
     func applyTombstone(_ id: String, db: Database) throws {
+        var ignored = LocalMediaReferences()
+        try applyTombstone(id, db: db, candidates: &ignored)
+    }
+
+    func applyTombstone(_ id: String, db: Database, candidates: inout LocalMediaReferences) throws {
         let current = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]).map(mapDoc)
+        let remoteJSON = try String.fetchOne(db, sql: "SELECT snapshot_json FROM remote_documents WHERE id=?", arguments: [id])
+        if let remoteJSON { candidates.formUnion(mediaReferences(forSnapshotJSON: remoteJSON)) }
         let pending = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pending_operations WHERE object_id=? AND state IN ('pending','awaiting_remote','needs_edit','conflict')", arguments: [id]) ?? 0
         if let current, pending > 0 {
-            let base = try String.fetchOne(db, sql: "SELECT snapshot_json FROM remote_documents WHERE id=?", arguments: [id]).flatMap { try JSONValue.parse($0).object } ?? [:]
+            let base = try remoteJSON.flatMap { try JSONValue.parse($0).object } ?? [:]
             try recordConflict(objectId: id, kind: "deleted", base: base, local: current.syncSnapshot, remote: ["id": .string(id),"state": .string("purged")], revision: current.revision, db: db)
         } else {
+            if let current { candidates.formUnion(mediaReferences(for: current)) }
             try db.execute(sql: "DELETE FROM working_documents WHERE id=?", arguments: [id])
             try db.execute(sql: "DELETE FROM search_chunks WHERE object_id=?", arguments: [id])
             try db.execute(sql: "DELETE FROM search_index_state WHERE object_id=?", arguments: [id])

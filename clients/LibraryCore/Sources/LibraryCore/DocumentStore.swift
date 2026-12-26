@@ -102,7 +102,15 @@ public struct PendingOperation: Codable, Sendable, Equatable {
     }
 }
 
+public struct TrashPurgePlan: Sendable, Equatable {
+    public let localOnlyIDs: [String]
+    public let cloudIDs: [String]
+    public let needsTrashFlush: Bool
+    public var allIDs: [String] { localOnlyIDs + cloudIDs }
+}
+
 public final class DocumentStore: @unchecked Sendable {
+    public static let defaultTrashRetentionDays = 7
     public let db: DatabasePool
     public let root: URL
     private let pdfPageTextExtractor: @Sendable (Data) -> [String]
@@ -438,7 +446,7 @@ public final class DocumentStore: @unchecked Sendable {
                     _ = try saveDocument(child, enqueue: true, expectedGeneration: nil, db: db)
                 }
             }
-            let purge = Calendar.current.date(byAdding: .day, value: 30, to: Date()) ?? Date()
+            let purge = Calendar.current.date(byAdding: .day, value: Self.defaultTrashRetentionDays, to: Date()) ?? Date()
             let batch = UUID().uuidString.lowercased()
             try db.execute(sql: """
                 WITH RECURSIVE subtree(id) AS (SELECT id FROM working_documents WHERE id=? UNION SELECT d.id FROM working_documents d JOIN subtree s ON d.parent_id=s.id)
@@ -506,21 +514,216 @@ public final class DocumentStore: @unchecked Sendable {
         }
     }
 
+    /// Returns descendant counts for each trashed folder within its same `trash_batch_id`.
+    public func trashBatchDescendantCounts() throws -> [String: Int] {
+        try db.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT id, kind, parent_id, trash_batch_id FROM working_documents WHERE state='trashed'")
+            struct Entry {
+                let id: String
+                let kind: String
+                let parentId: String
+                let batch: String
+            }
+            var byBatch: [String: [Entry]] = [:]
+            for row in rows {
+                guard let batch: String = row["trash_batch_id"], !batch.isEmpty else { continue }
+                byBatch[batch, default: []].append(Entry(id: row["id"], kind: row["kind"], parentId: row["parent_id"], batch: batch))
+            }
+            var counts: [String: Int] = [:]
+            for entries in byBatch.values {
+                var childrenByParent: [String: [Entry]] = [:]
+                for entry in entries { childrenByParent[entry.parentId, default: []].append(entry) }
+                for entry in entries where entry.kind == DocKind.folder.rawValue {
+                    var queue = [entry.id]
+                    var visited: Set<String> = [entry.id]
+                    var index = 0
+                    while index < queue.count {
+                        let current = queue[index]; index += 1
+                        for child in childrenByParent[current] ?? [] where visited.insert(child.id).inserted {
+                            if child.kind == DocKind.folder.rawValue { queue.append(child.id) }
+                        }
+                    }
+                    let count = visited.count - 1
+                    if count > 0 { counts[entry.id] = count }
+                }
+            }
+            return counts
+        }
+    }
+
+    /// Expands requested trashed IDs (including same-batch trashed descendants of folders)
+    /// and classifies them into purely local items vs cloud-backed items.
+    public func trashPurgePlan(for ids: [String]) throws -> TrashPurgePlan {
+        try db.read { db in
+            let expanded = try expandTrashedSubtrees(ids: ids, db: db)
+            guard !expanded.isEmpty else { return TrashPurgePlan(localOnlyIDs: [], cloudIDs: [], needsTrashFlush: false) }
+
+            var docsByID: [String: LibraryDocument] = [:]
+            for id in expanded {
+                guard let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) else {
+                    throw StoreError.notFound
+                }
+                docsByID[id] = mapDoc(row)
+            }
+
+            var cloudSet = Set<String>()
+            for id in expanded {
+                guard let doc = docsByID[id] else { continue }
+                let hasRemote = try Int.fetchOne(db, sql: "SELECT 1 FROM remote_documents WHERE id=?", arguments: [id]) != nil
+                let hasSentOrFrozen = try Int.fetchOne(db, sql: "SELECT 1 FROM pending_operations WHERE object_id=? AND (request_json IS NOT NULL OR state='sent')", arguments: [id]) != nil
+                if doc.revision > 0 || hasRemote || hasSentOrFrozen {
+                    cloudSet.insert(id)
+                }
+            }
+
+            // If any cloud-backed target sits inside a purely local trashed folder that is also
+            // being purged, promote that ancestor so dependency-ordered flush handles both safely.
+            var expandedSet = Set(expanded)
+            var changed = true
+            while changed {
+                changed = false
+                for id in cloudSet {
+                    var cursor = docsByID[id]?.parentId ?? ""
+                    var visited = Set<String>()
+                    while !cursor.isEmpty && visited.insert(cursor).inserted {
+                        if expandedSet.contains(cursor) && !cloudSet.contains(cursor) {
+                            cloudSet.insert(cursor)
+                            changed = true
+                        }
+                        cursor = docsByID[cursor]?.parentId ?? ""
+                    }
+                }
+            }
+            expandedSet.removeAll()
+
+            let localOnly = expanded.filter { !cloudSet.contains($0) }
+            let cloud = expanded.filter { cloudSet.contains($0) }
+
+            var needsFlush = false
+            if !cloud.isEmpty {
+                // Collect all cloud targets and their parent-chain ancestors to detect any unsent trash/structural op.
+                var watched = Set(cloud)
+                for id in cloud {
+                    var cursor = docsByID[id]?.parentId ?? ""
+                    var visited = Set<String>()
+                    while !cursor.isEmpty && visited.insert(cursor).inserted {
+                        watched.insert(cursor)
+                        guard let parent = try String.fetchOne(db, sql: "SELECT parent_id FROM working_documents WHERE id=?", arguments: [cursor]) else { break }
+                        cursor = parent
+                    }
+                }
+                for id in watched {
+                    let pendingCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pending_operations WHERE object_id=? AND state IN ('pending','awaiting_remote')", arguments: [id]) ?? 0
+                    if pendingCount > 0 {
+                        needsFlush = true
+                        break
+                    }
+                }
+            }
+            return TrashPurgePlan(localOnlyIDs: localOnly, cloudIDs: cloud, needsTrashFlush: needsFlush)
+        }
+    }
+
+    /// Permanently deletes trashed items (and same-batch trashed folder descendants) locally,
+    /// removing SQLite rows, search indexes, pending ops, conflicts, and unreferenced local media files.
+    @discardableResult
+    public func permanentlyDeleteLocalTrash(ids: [String]) throws -> [String] {
+        let (deletedIDs, mediaToRemove): ([String], [URL]) = try db.write { db in
+            let expanded = try expandTrashedSubtrees(ids: ids, db: db)
+            guard !expanded.isEmpty else { return ([], []) }
+            var candidates = LocalMediaReferences()
+            for id in expanded {
+                if let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) {
+                    candidates.formUnion(mediaReferences(for: mapDoc(row)))
+                }
+                if let remoteJSON = try String.fetchOne(db, sql: "SELECT snapshot_json FROM remote_documents WHERE id=?", arguments: [id]) {
+                    candidates.formUnion(mediaReferences(forSnapshotJSON: remoteJSON))
+                }
+                try db.execute(sql: "DELETE FROM operation_rejections WHERE operation_id IN (SELECT operation_id FROM pending_operations WHERE object_id=?)", arguments: [id])
+                try db.execute(sql: "DELETE FROM pending_operations WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM sync_conflicts WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM search_fts WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM search_chunks WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM search_index_state WHERE object_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM remote_documents WHERE id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM working_documents WHERE id=?", arguments: [id])
+            }
+            let urls = try collectUnreferencedMediaForDeletion(candidates: candidates, db: db)
+            return (expanded, urls)
+        }
+        removeUnreferencedMediaFiles(mediaToRemove)
+        return deletedIDs
+    }
+
+    private func expandTrashedSubtrees(ids: [String], db: Database) throws -> [String] {
+        var uniqueRequested: [String] = []
+        var seenRequested = Set<String>()
+        for id in ids where !id.isEmpty && seenRequested.insert(id).inserted {
+            uniqueRequested.append(id)
+        }
+        guard !uniqueRequested.isEmpty else { return [] }
+
+        var resultSet = Set<String>()
+        var batchCache: [String: [LibraryDocument]] = [:]
+
+        for id in uniqueRequested {
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) else {
+                throw StoreError.notFound
+            }
+            let selected = mapDoc(row)
+            guard selected.state == "trashed" else { throw StructureEditError.unavailableDocument }
+            guard !selected.parentId.isEmpty else { throw StructureEditError.rootProtected }
+            resultSet.insert(selected.id)
+
+            let batch: String? = row["trash_batch_id"]
+            if selected.kind == .folder, let batch, !batch.isEmpty {
+                let matching: [LibraryDocument]
+                if let cached = batchCache[batch] {
+                    matching = cached
+                } else {
+                    matching = try Row.fetchAll(db, sql: "SELECT * FROM working_documents WHERE state='trashed' AND trash_batch_id=? ORDER BY id", arguments: [batch]).map(mapDoc)
+                    batchCache[batch] = matching
+                }
+                var queue = [selected]
+                var visited: Set<String> = [selected.id]
+                var index = 0
+                while index < queue.count {
+                    let folder = queue[index]; index += 1
+                    guard folder.kind == .folder else { continue }
+                    for child in matching where child.parentId == folder.id && visited.insert(child.id).inserted {
+                        resultSet.insert(child.id)
+                        queue.append(child)
+                    }
+                }
+            }
+        }
+        return resultSet.sorted()
+    }
+
     public func purgeExpired(now: Date = Date()) throws -> Int {
-        try db.write { db in
-            let rows = try Row.fetchAll(db, sql: "SELECT id, purge_at FROM working_documents WHERE state='trashed'")
+        let (count, mediaToRemove): (Int, [URL]) = try db.write { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM working_documents WHERE state='trashed'")
             var n = 0
+            var candidates = LocalMediaReferences()
             for row in rows {
                 guard let s: String = row["purge_at"], let d = parseISO(s), d <= now else { continue }
-                let id: String = row["id"]
+                let doc = mapDoc(row)
+                let id = doc.id
+                candidates.formUnion(mediaReferences(for: doc))
+                if let remoteJSON = try String.fetchOne(db, sql: "SELECT snapshot_json FROM remote_documents WHERE id=?", arguments: [id]) {
+                    candidates.formUnion(mediaReferences(forSnapshotJSON: remoteJSON))
+                }
                 try db.execute(sql: "DELETE FROM search_fts WHERE object_id=?", arguments: [id])
                 try db.execute(sql: "DELETE FROM search_chunks WHERE object_id=?", arguments: [id])
                 try db.execute(sql: "DELETE FROM search_index_state WHERE object_id=?", arguments: [id])
                 try db.execute(sql: "DELETE FROM working_documents WHERE id=?", arguments: [id])
                 n += 1
             }
-            return n
+            let urls = try collectUnreferencedMediaForDeletion(candidates: candidates, db: db)
+            return (n, urls)
         }
+        removeUnreferencedMediaFiles(mediaToRemove)
+        return count
     }
 
     /// Keeps the newest acknowledged request for each document and drops the older copies.

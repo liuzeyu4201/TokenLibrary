@@ -103,6 +103,7 @@ class HomeNetworkTests(unittest.TestCase):
         self.assertIn("deny all;", conf)
         self.assertIn("proxy_pass http://127.0.0.1:8080", conf)
         self.assertIn("api/v1/(ai|", conf)
+        self.assertIn("|trash|", conf)
         self.assertNotIn("imports", conf)
         self.assertNotIn("test", conf)
 

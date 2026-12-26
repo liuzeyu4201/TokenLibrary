@@ -141,4 +141,201 @@ extension DocumentStore {
         default: return "application/octet-stream"
         }
     }
+
+    struct LocalMediaReferences {
+        var blobIDs: Set<String> = []
+        var relativePaths: Set<String> = []
+        var isEmpty: Bool { blobIDs.isEmpty && relativePaths.isEmpty }
+        mutating func formUnion(_ other: LocalMediaReferences) {
+            blobIDs.formUnion(other.blobIDs)
+            relativePaths.formUnion(other.relativePaths)
+        }
+    }
+
+    /// Extracts local media blob IDs and `media/...` relative paths referenced by a working document.
+    func mediaReferences(for document: LibraryDocument) -> LocalMediaReferences {
+        var refs = LocalMediaReferences()
+        if let blob = document.pdfBlobId, !blob.isEmpty { refs.blobIDs.insert(blob) }
+        if let path = document.pdfPath, let relative = normalizedRelativeMediaPath(path) {
+            refs.relativePaths.insert(relative)
+        }
+        collectAssetMediaReferences(fromJSON: document.assetsJSON, into: &refs)
+        collectAnnotationMediaReferences(fromJSON: document.annotationsJSON, into: &refs)
+        collectMarkdownMediaReferences(from: document.markdown, into: &refs)
+        return refs
+    }
+
+    /// Extracts local media blob IDs and `media/...` relative paths referenced by a remote snapshot JSON string.
+    func mediaReferences(forSnapshotJSON text: String) -> LocalMediaReferences {
+        var refs = LocalMediaReferences()
+        guard let snapshot = try? JSONValue.parse(text).object else { return refs }
+        if let blob = snapshot["pdfBlobId"]?.string, !blob.isEmpty { refs.blobIDs.insert(blob) }
+        if let blob = snapshot["epubBlobId"]?.string, !blob.isEmpty { refs.blobIDs.insert(blob) }
+        for item in snapshot["assets"]?.array ?? [] {
+            guard let obj = item.object else { continue }
+            if let blob = obj["blobId"]?.string ?? obj["id"]?.string, !blob.isEmpty { refs.blobIDs.insert(blob) }
+            if let path = obj["path"]?.string, let relative = normalizedRelativeMediaPath(path) {
+                refs.relativePaths.insert(relative)
+            }
+        }
+        for item in snapshot["annotations"]?.array ?? [] {
+            if let blob = item.object?["pdfBlobId"]?.string, !blob.isEmpty { refs.blobIDs.insert(blob) }
+        }
+        if let markdown = snapshot["markdownSource"]?.string {
+            collectMarkdownMediaReferences(from: markdown, into: &refs)
+        }
+        return refs
+    }
+
+    /// Removes `blob_transfers` rows for candidate media no longer referenced anywhere in SQLite
+    /// and returns verified file URLs inside `<root>/media/` to delete after the transaction commits.
+    func collectUnreferencedMediaForDeletion(candidates: LocalMediaReferences, db: Database) throws -> [URL] {
+        guard !candidates.isEmpty else { return [] }
+
+        var candidateBlobIDs = candidates.blobIDs
+        var candidatePaths = candidates.relativePaths
+
+        // Expand candidates bidirectionally through blob_transfers so both blobId and local_path stay paired.
+        for blobID in candidates.blobIDs {
+            if let localPath = try String.fetchOne(db, sql: "SELECT local_path FROM blob_transfers WHERE blob_id=?", arguments: [blobID]),
+               let relative = normalizedRelativeMediaPath(localPath) {
+                candidatePaths.insert(relative)
+            }
+        }
+        for path in candidates.relativePaths {
+            for blobID in try String.fetchAll(db, sql: "SELECT blob_id FROM blob_transfers WHERE local_path=?", arguments: [path]) {
+                candidateBlobIDs.insert(blobID)
+            }
+        }
+        guard !candidateBlobIDs.isEmpty || !candidatePaths.isEmpty else { return [] }
+
+        // Gather all references still live across every local table.
+        var live = LocalMediaReferences()
+        for row in try Row.fetchAll(db, sql: "SELECT * FROM working_documents") {
+            live.formUnion(mediaReferences(for: mapDoc(row)))
+        }
+        for json in try String.fetchAll(db, sql: "SELECT snapshot_json FROM remote_documents") {
+            live.formUnion(mediaReferences(forSnapshotJSON: json))
+        }
+
+        // Conservative text scan on unresolved conflicts, active pending ops, and open editor drafts.
+        var protectedBlobs: [String] = []
+        for row in try Row.fetchAll(db, sql: "SELECT base_json, local_json, remote_json FROM sync_conflicts WHERE state<>'resolved'") {
+            protectedBlobs.append(row["base_json"] as String)
+            protectedBlobs.append(row["local_json"] as String)
+            protectedBlobs.append(row["remote_json"] as String)
+        }
+        for row in try Row.fetchAll(db, sql: "SELECT payload, request_json FROM pending_operations WHERE state IN ('pending','awaiting_remote','needs_edit','conflict')") {
+            protectedBlobs.append(row["payload"] as String)
+            if let request: String = row["request_json"] { protectedBlobs.append(request) }
+        }
+        for draft in try String.fetchAll(db, sql: "SELECT draft_json FROM editor_drafts") {
+            protectedBlobs.append(draft)
+        }
+
+        func isProtected(_ needle: String) -> Bool {
+            protectedBlobs.contains { $0.contains(needle) }
+        }
+
+        // Pair every live blob ID with its local_path and vice versa so shared files are never removed.
+        for blobID in live.blobIDs {
+            if let localPath = try String.fetchOne(db, sql: "SELECT local_path FROM blob_transfers WHERE blob_id=?", arguments: [blobID]),
+               let relative = normalizedRelativeMediaPath(localPath) {
+                live.relativePaths.insert(relative)
+            }
+        }
+        for path in live.relativePaths {
+            for blobID in try String.fetchAll(db, sql: "SELECT blob_id FROM blob_transfers WHERE local_path=?", arguments: [path]) {
+                live.blobIDs.insert(blobID)
+            }
+        }
+
+        var pathsToRemove = Set<String>()
+        for blobID in candidateBlobIDs {
+            if live.blobIDs.contains(blobID) || isProtected(blobID) { continue }
+            if let localPath = try String.fetchOne(db, sql: "SELECT local_path FROM blob_transfers WHERE blob_id=?", arguments: [blobID]) {
+                if let relative = normalizedRelativeMediaPath(localPath) {
+                    if live.relativePaths.contains(relative) || isProtected(relative) { continue }
+                    pathsToRemove.insert(relative)
+                }
+                try db.execute(sql: "DELETE FROM blob_transfers WHERE blob_id=?", arguments: [blobID])
+            }
+        }
+        for path in candidatePaths {
+            if live.relativePaths.contains(path) || isProtected(path) { continue }
+            let remaining = try String.fetchAll(db, sql: "SELECT blob_id FROM blob_transfers WHERE local_path=?", arguments: [path])
+            if remaining.contains(where: { live.blobIDs.contains($0) || isProtected($0) }) { continue }
+            try db.execute(sql: "DELETE FROM blob_transfers WHERE local_path=?", arguments: [path])
+            pathsToRemove.insert(path)
+        }
+
+        var urls: [URL] = []
+        guard let mediaRoot = try? canonicalAttachmentURL(root.appendingPathComponent("media")).path else { return [] }
+        let mediaPrefix = mediaRoot + "/"
+        for relative in pathsToRemove.sorted() {
+            guard relative.hasPrefix("media/"),
+                  let resolved = try? resolveAttachment(path: relative),
+                  resolved.path.hasPrefix(mediaPrefix) else { continue }
+            urls.append(resolved)
+        }
+        return urls
+    }
+
+    func removeUnreferencedMediaFiles(_ urls: [URL]) {
+        for url in urls {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func normalizedRelativeMediaPath(_ path: String) -> String? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\\") else { return nil }
+        if trimmed.hasPrefix("media/") {
+            guard let resolved = try? resolveAttachment(path: trimmed),
+                  let rootPath = try? canonicalAttachmentURL(root).path else { return nil }
+            let prefix = rootPath + "/"
+            guard resolved.path.hasPrefix(prefix) else { return nil }
+            let relative = String(resolved.path.dropFirst(prefix.count))
+            return relative.hasPrefix("media/") ? relative : nil
+        }
+        if trimmed.hasPrefix("/") {
+            guard let resolved = try? resolveAttachment(path: trimmed),
+                  let rootPath = try? canonicalAttachmentURL(root).path else { return nil }
+            let prefix = rootPath + "/"
+            guard resolved.path.hasPrefix(prefix) else { return nil }
+            let relative = String(resolved.path.dropFirst(prefix.count))
+            return relative.hasPrefix("media/") ? relative : nil
+        }
+        return nil
+    }
+
+    private func collectAssetMediaReferences(fromJSON json: String, into refs: inout LocalMediaReferences) {
+        guard let array = try? JSONValue.parse(json).array else { return }
+        for item in array {
+            guard let obj = item.object else { continue }
+            if let blob = obj["blobId"]?.string ?? obj["id"]?.string, !blob.isEmpty { refs.blobIDs.insert(blob) }
+            if let path = obj["path"]?.string, let relative = normalizedRelativeMediaPath(path) {
+                refs.relativePaths.insert(relative)
+            }
+        }
+    }
+
+    private func collectAnnotationMediaReferences(fromJSON json: String, into refs: inout LocalMediaReferences) {
+        guard let array = try? JSONValue.parse(json).array else { return }
+        for item in array {
+            if let blob = item.object?["pdfBlobId"]?.string, !blob.isEmpty { refs.blobIDs.insert(blob) }
+        }
+    }
+
+    private func collectMarkdownMediaReferences(from markdown: String, into refs: inout LocalMediaReferences) {
+        guard !markdown.isEmpty, let parsed = try? MarkdownReferences(markdown) else { return }
+        for reference in parsed.mediaReferences {
+            let destination = reference.destination
+            if destination.hasPrefix("library-asset://"), let id = URL(string: destination)?.host, !id.isEmpty {
+                refs.blobIDs.insert(id)
+            } else if let relative = normalizedRelativeMediaPath(destination) {
+                refs.relativePaths.insert(relative)
+            }
+        }
+    }
 }

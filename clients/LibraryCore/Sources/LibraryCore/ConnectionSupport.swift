@@ -140,6 +140,9 @@ public struct SyncFailure: LocalizedError, Sendable, Equatable {
         if code == 409 && serverCode == "NAME_CONFLICT" {
             return SyncFailure(kind: .conflict, title: "这个位置已有同名资料", message: "云端未保存此操作，本机内容已保留。", recoverySuggestion: "请为资料换一个名称或移到其他专题，再次同步。", statusCode: code, retryAfter: retryAfter, serverCode: serverCode)
         }
+        if code == 409 && serverCode == "NOT_TRASHED" {
+            return SyncFailure(kind: .conflict, title: "部分资料已在其他设备还原", message: "这些资料目前已不在回收站中，未执行永久删除。", recoverySuggestion: "已为你刷新最新状态，请核对回收站后再操作。", statusCode: code, retryAfter: retryAfter, serverCode: serverCode)
+        }
         if code == 422 && serverCode == "VALIDATION" {
             return SyncFailure(kind: .conflict, title: "资料信息需要调整", message: "名称、所属文件夹或附件不符合服务器要求，本机内容已保留。", recoverySuggestion: "请检查资料名称、目标文件夹和附件，修改后再次同步。", statusCode: code, retryAfter: retryAfter, serverCode: serverCode)
         }

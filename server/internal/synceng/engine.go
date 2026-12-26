@@ -468,7 +468,7 @@ func (e *Engine) trash(ctx context.Context, tx pgx.Tx, env Envelope, opID, objID
 		ids = append(ids, children...)
 	}
 	batch, now := uuid.New(), time.Now().UTC()
-	purge := now.Add(30 * 24 * time.Hour)
+	purge := now.Add(e.S.Cfg.TrashRetention())
 	for _, id := range ids {
 		o, err := e.loadObject(ctx, tx, id)
 		if err != nil {

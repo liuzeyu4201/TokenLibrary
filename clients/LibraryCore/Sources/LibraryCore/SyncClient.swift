@@ -27,7 +27,7 @@ public final class SyncClient: @unchecked Sendable {
     public var onLibraryPage: (@Sendable () -> Void)?
     public var libraryId: String?
     public var rootId: String?
-    private let session: URLSession
+    let session: URLSession
     public let requestTimeout: TimeInterval
     private let retryPolicy: SyncRetryPolicy
     private let sleep: @Sendable (TimeInterval) async throws -> Void
@@ -113,10 +113,11 @@ public final class SyncClient: @unchecked Sendable {
         }
     }
 
-    func flushPendingUnlocked(store: DocumentStore, rootId: String? = nil) async throws {
+    func flushPendingUnlocked(store: DocumentStore, rootId: String? = nil, skipObjectIDs: Set<String> = []) async throws {
         let origin = try ServerAddress.normalize(baseURL.absoluteString).absoluteString
         for queued in try store.pending() {
             try Task.checkCancellation()
+            if skipObjectIDs.contains(queued.objectId) { continue }
             if let rootId, try !store.belongsToRoot(objectId: queued.objectId, rootId: rootId) { continue }
             if queued.state == "needs_edit" { throw try store.rejectionFailure(operationId: queued.operationId) }
             if queued.state == "awaiting_remote", libraryId != nil {

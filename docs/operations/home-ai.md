@@ -76,7 +76,7 @@ curl --noproxy '*' --cacert .local/home/ca.pem --user token \
 | `GET /items/{id}` | 读取 `snapshot` 中的名称、元数据、`revision` 和 Markdown 正文或文件引用 |
 | `POST /items` | 提交 `{"name":"笔记.md","markdownSource":"内容"}`，或用 `{"name":"历史","kind":"folder"}` 创建文件夹 |
 | `PATCH /items/{id}` | 按需提交 `name`、`parentId`、`metadata`。用 `markdownSource` 覆盖 Markdown 全文，或用 `append` 原样追加，两者互斥 |
-| `DELETE /items/{id}` | 无请求体，移入回收站，保留 30 天。非空目录须显式加 `?recursive=true`。普通目录连同子项撤下，专题目录会将子项移到上级 |
+| `DELETE /items/{id}` | 无请求体，移入回收站，默认保留 7 天（不支持通过 AI 接口立即永久删除）。非空目录须显式加 `?recursive=true`。普通目录连同子项撤下，专题目录会将子项移到上级 |
 | `POST /items/{id}/restore` | 空请求体尝试恢复原位置，也可传 `name`、`parentId`。目标目录不可用时恢复到根目录 |
 | `POST /imports` | 用 `multipart/form-data` 上传一个 `file`，可选 `folderId`。支持 PDF ≤ 50,000,000 字节，Markdown ≤ 5,000,000 字节。重名时自动加后缀 |
 | `GET /blobs/{id}` | 下载 PDF 或附件原件，支持 `Range: bytes=0-4095` 等分段请求 |

@@ -173,10 +173,14 @@ final class AppModel: ObservableObject {
             // Reopening the same server library during login must keep its local error.
             if oldValue.root.standardizedFileURL != store.root.standardizedFileURL {
                 dismissLocalOperationError()
+                trashError = nil
+                purgingTrash = false
                 libraryStamp = nil
             }
         }
     }
+    @Published var purgingTrash = false
+    @Published var trashError: String?
     let workspaces: LibraryWorkspaceManager
     let localStore: DocumentStore
     let sessionVault: SessionVault
@@ -1078,10 +1082,70 @@ final class AppModel: ObservableObject {
     }
 
     func restore(_ doc: LibraryDocument) {
+        trashError = nil
         do { try store.restore(id: doc.id) }
         catch { reportLocal("还原", error: error); return }
         reload()
         requestSync()
+    }
+
+    func trashBatchDescendantCounts() -> [String: Int] {
+        (try? store.trashBatchDescendantCounts()) ?? [:]
+    }
+
+    @discardableResult
+    func permanentlyDeleteTrash(ids: [String]) async -> Bool {
+        guard !purgingTrash, !ids.isEmpty else { return false }
+        let activeStore = store
+        let activeClient = client
+        let localWorkspace = isLocalWorkspace
+        let rootID = session?.rootId
+        purgingTrash = true
+        trashError = nil
+        defer {
+            if activeStore === store { purgingTrash = false }
+        }
+        do {
+            if localWorkspace {
+                _ = try activeStore.permanentlyDeleteLocalTrash(ids: ids)
+                reload()
+                return true
+            }
+            let plan = try activeStore.trashPurgePlan(for: ids)
+            if plan.allIDs.isEmpty {
+                reload()
+                return true
+            }
+            if plan.cloudIDs.isEmpty {
+                _ = try activeStore.permanentlyDeleteLocalTrash(ids: plan.localOnlyIDs)
+                reload()
+                return true
+            }
+            guard let activeClient, session != nil else {
+                trashError = "永久删除已同步资料需要连接服务器；未连接时资料会在 \(DocumentStore.defaultTrashRetentionDays) 天到期后自动清理。"
+                return false
+            }
+            _ = try await activeClient.purgeTrash(ids: ids, store: activeStore, rootId: rootID)
+            guard activeStore === store else { return true }
+            reload()
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard activeStore === store else { return false }
+            let failure = SyncFailure.from(error)
+            if failure.statusCode == 409 && failure.serverCode == "NOT_TRASHED" {
+                trashError = "\(failure.title)：\(failure.message)"
+                requestSync()
+                return false
+            }
+            if failure.kind == .unauthorized {
+                reportConnection(error)
+            }
+            let suggestion = failure.recoverySuggestion.map { " \($0)" } ?? ""
+            trashError = "\(failure.title)：\(failure.message)\(suggestion)"
+            return false
+        }
     }
 
     @discardableResult
@@ -2702,30 +2766,76 @@ struct PDFAnnotationsView: View {
 
 struct TrashView: View {
     @ObservedObject var model: AppModel
+    @State private var purgeTarget: LibraryDocument?
+    @State private var purgeTargetDescendantCount = 0
+    @State private var emptyTrashIDs: [String]?
+
     var trashedDocuments: [LibraryDocument] { model.documents.filter { $0.state == "trashed" } }
+
+    private func iconName(for doc: LibraryDocument) -> String {
+        switch doc.kind {
+        case .folder: return "folder"
+        case .pdf: return "book.closed"
+        case .md: return "doc.text"
+        }
+    }
+
     var body: some View {
+        let descendantCounts = model.trashBatchDescendantCounts()
         Group {
             if trashedDocuments.isEmpty {
-                InkUnavailable(title: "回收站为空", symbol: "trash", message: "删除的资料会在这里保留 30 天，可在到期前还原。") { EmptyView() }
+                InkUnavailable(title: "回收站为空", symbol: "trash", message: "删除的资料会在这里保留 \(DocumentStore.defaultTrashRetentionDays) 天，可在到期前还原或永久删除。") { EmptyView() }
             } else {
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:16) {
-                        Text("删除的资料保留 30 天。还原到原目录；原目录不可用时回到资料库根目录，同名资料会添加数字后缀。")
-                            .font(.callout).foregroundStyle(LibraryPalette.muted)
+                        if let error = model.trashError {
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(error)
+                                    .font(.callout)
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button("关闭") { model.trashError = nil }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption)
+                            }
+                            .padding(12)
+                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        HStack(spacing: 8) {
+                            Text("删除的资料保留 \(DocumentStore.defaultTrashRetentionDays) 天，到期后自动永久清除，也可提前永久删除。还原到原目录；原目录不可用时回到资料库根目录，同名资料会添加数字后缀。")
+                                .font(.callout).foregroundStyle(LibraryPalette.muted)
+                            if model.purgingTrash {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
                         ForEach(trashedDocuments,id:\.id) { doc in
-                            let expired=doc.purgeAt.map { $0 <= Date() } ?? false
-                            HStack {
+                            let expired = doc.purgeAt.map { $0 <= Date() } ?? false
+                            let nested = descendantCounts[doc.id] ?? 0
+                            HStack(spacing: 12) {
+                                Image(systemName: iconName(for: doc))
+                                    .foregroundStyle(LibraryPalette.muted)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(doc.name)
-                                    if let deadline=doc.purgeAt {
-                                        Text(expired ? "已到期，等待清理" : "保留至 \(deadline.formatted(date:.abbreviated,time:.shortened))")
-                                            .font(.caption).foregroundStyle(LibraryPalette.muted)
+                                    HStack(spacing: 6) {
+                                        if let deadline = doc.purgeAt {
+                                            Text(expired ? "已到期，等待清理" : "保留至 \(deadline.formatted(date:.abbreviated,time:.shortened))")
+                                        }
+                                        if nested > 0 {
+                                            Text("· 含 \(nested) 项")
+                                        }
                                     }
+                                    .font(.caption).foregroundStyle(LibraryPalette.muted)
                                 }
                                 Spacer()
                                 Button("还原") { model.restore(doc) }
-                                    .buttonStyle(.bordered).disabled(expired)
+                                    .buttonStyle(.bordered).disabled(expired || model.purgingTrash)
                                     .accessibilityLabel("还原 \(doc.name)")
+                                Button("永久删除", role: .destructive) {
+                                    purgeTargetDescendantCount = nested
+                                    purgeTarget = doc
+                                }
+                                .buttonStyle(.bordered).disabled(model.purgingTrash)
+                                .accessibilityLabel("永久删除 \(doc.name)")
                             }.accessibilityElement(children:.contain)
                             Divider()
                         }
@@ -2734,6 +2844,45 @@ struct TrashView: View {
             }
         }
         .navigationTitle("回收站")
+        .toolbar {
+            if !trashedDocuments.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("清空回收站…", role: .destructive) {
+                        emptyTrashIDs = trashedDocuments.map(\.id)
+                    }
+                    .disabled(model.purgingTrash)
+                }
+            }
+        }
+        .alert(
+            "永久删除？",
+            isPresented: Binding(get: { purgeTarget != nil }, set: { if !$0 { purgeTarget = nil } }),
+            presenting: purgeTarget
+        ) { doc in
+            Button("取消", role: .cancel) {}
+            Button("永久删除", role: .destructive) {
+                let id = doc.id
+                Task { await model.permanentlyDeleteTrash(ids: [id]) }
+            }
+        } message: { doc in
+            if doc.kind == .folder && purgeTargetDescendantCount > 0 {
+                Text("「\(doc.name)」及其内 \(purgeTargetDescendantCount) 项将被永久删除，此操作不可撤销，且会从所有设备与云端彻底移除。")
+            } else {
+                Text("「\(doc.name)」将被永久删除，此操作不可撤销，且会从所有设备与云端彻底移除。")
+            }
+        }
+        .alert(
+            "清空回收站？",
+            isPresented: Binding(get: { emptyTrashIDs != nil }, set: { if !$0 { emptyTrashIDs = nil } }),
+            presenting: emptyTrashIDs
+        ) { ids in
+            Button("取消", role: .cancel) {}
+            Button("清空回收站", role: .destructive) {
+                Task { await model.permanentlyDeleteTrash(ids: ids) }
+            }
+        } message: { ids in
+            Text("回收站中的 \(ids.count) 项内容将被永久删除，此操作不可撤销，且会从所有设备与云端彻底移除。")
+        }
     }
 }
 

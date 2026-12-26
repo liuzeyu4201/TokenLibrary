@@ -69,9 +69,11 @@ Markdown 上限 5,000,000 字节；未发生双边修改时保留源字节与末
 
 `GET /conflicts?objectId=UUID` 列出未解决分支；`GET /conflicts/{id}` 返回 revision/currentRevision。`GET /conflicts/{id}/materials/{base|local|remote}` 的 data 同时提供 bytes 与完整 snapshot。解决操作使用 `action: "resolveConflicts"`、`resolution:{conflictIds:[...],revision:"当前修订"}` 与最终 desiredSnapshot；分支不属于对象、已经解决或 revision 过时均返回 `409 CONFLICT_STALE`。[冲突接口](../../server/internal/api/conflicts.go)
 
-trash 普通文件夹只纳入当时 active 后代，同事务写入共同 trashBatchId、原父级与30天期限。**直接删除 metadata.category=topic 的专题时**，服务端先在同一事务枚举并把 active 直属物理子项移到专题父级，重名自动 `_数字`，保留子项的后代和内容，再只删除专题本身。这样旧客户端或另一设备在本机扫描以后加入的资料也不会被专题删除误伤。移动对象各自递增 revision，移动与专题删除在同一增量事件发布；重放同操作不重复移动。若删除的是外层普通文件夹，其中专题与物理后代仍遵守普通递归删除意图。
+trash 普通文件夹只纳入当时 active 后代，同事务写入共同 trashBatchId、原父级与7天期限（默认7天，可通过 `TRASH_RETENTION_DAYS` 调整）。**直接删除 metadata.category=topic 的专题时**，服务端先在同一事务枚举并把 active 直属物理子项移到专题父级，重名自动 `_数字`，保留子项的后代和内容，再只删除专题本身。这样旧客户端或另一设备在本机扫描以后加入的资料也不会被专题删除误伤。移动对象各自递增 revision，移动与专题删除在同一增量事件发布；重放同操作不重复移动。若删除的是外层普通文件夹，其中专题与物理后代仍遵守普通递归删除意图。
 
 restore 只恢复选中子树内同批次的对象；此前独立删除项保持在回收站，专题删除时移出的资料不会在恢复专题时被强制移回。原父级不可用时根对象恢复到库根；同名冲突返回409，整个事务回滚。公开快照携带批次供第二台设备离线执行相同语义。
+
+`POST /api/v1/trash/purge` 接受会话鉴权与幂等键，请求体为 `{operationId, epoch, ids}`（1..1000 个 UUID），用于回收站手动真删除（单项、文件夹同批次子树或清空回收站）。仅允许清理处于 `trashed` 状态的对象，遇到 `active` 对象返回 `409 NOT_TRASHED` 并整体回滚，遇到已在 `tombstones` 的对象按幂等处理。清理与到期自动清除共用同一事务逻辑，写极简墓碑并推送变更，提交后立即回收无引用原件；同 `operationId` 重放返回原回执。Home/AI 接口不暴露该真删能力。
 
 ## 会话生命周期
 

@@ -68,6 +68,7 @@ func New(cfg config.Config, s *store.Store, j *jobs.Runner) *gin.Engine {
 	v1.GET("/sync/snapshots/:id", sv.requireSession, sv.getSnapshot)
 	v1.POST("/sync/operations", sv.requireSession, sv.operations)
 	v1.GET("/sync/operations/:operationId", sv.requireSession, sv.getOp)
+	v1.POST("/trash/purge", sv.requireSession, sv.purgeTrash)
 	v1.GET("/objects/:id", sv.requireSession, sv.getObject)
 	v1.GET("/objects/:id/revisions/:revision", sv.requireSession, sv.getRev)
 	v1.POST("/sync/tombstones/query", sv.requireSession, sv.tombstones)
