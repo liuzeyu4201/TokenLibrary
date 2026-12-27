@@ -124,6 +124,76 @@ final class EPUBTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(reopened.kind, .epub)
         XCTAssertEqual(reopened.catalogTitle, "river")
     }
+    func testSelectedTextUsesExactUTF16RangeAndRejectsChangedOriginals() throws {
+        let text = "河流🌿河流"
+        let chapter = EPUBChapter(blocks: [EPUBBlock(style: .body, text: text, image: nil)], anchors: [:])
+        let selected = NSRange(location: 4, length: 2)
+        let mark = try XCTUnwrap(EPUBMark(fileHash: "hash", path: "a", block: 0, chapter: chapter, selection: selected))
+        XCTAssertEqual(mark.quote, "河流")
+        XCTAssertEqual(mark.range(fileHash: "hash", path: "a", chapter: chapter), selected)
+        XCTAssertNil(mark.range(fileHash: "new", path: "a", chapter: chapter))
+        XCTAssertNil(mark.range(fileHash: "hash", path: "b", chapter: chapter))
+        XCTAssertNil(mark.location.range(of: mark.quote, in: "河流🌿山林"))
+        XCTAssertNil(EPUBLocation(path: "a", block: 0, blockCount: 1).range(of: mark.quote, in: text))
+        XCTAssertNil(EPUBLocation(path: "a", block: 0, blockCount: 1, utf16Offset: Int.max).range(of: mark.quote, in: text))
+        for range in [NSRange(location: 2, length: 1), NSRange(location: 3, length: 1), NSRange(location: 0, length: 0), NSRange(location: NSNotFound, length: 5)] {
+            XCTAssertNil(EPUBMark(fileHash: "hash", path: "a", block: 0, chapter: chapter, selection: range))
+        }
+    }
+
+    func testEPUBMarksPersistSynchronizeAndMergeByIdentity() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let data = try book()
+        let volume = try EPUBBook(data: data)
+        let chapter = try await volume.chapter(0)
+        let mac = try DocumentStore(directory: folder.appendingPathComponent("mac"))
+        let phone = try DocumentStore(directory: folder.appendingPathComponent("phone"))
+        let asset = try mac.importAttachment(data: data, fileName: "river.epub", mime: EPUBBook.mime)
+        var metadata = CatalogMetadata(category: .book)
+        metadata.originalFileHash = asset.sha256
+        let doc = LibraryDocument(id: UUID().uuidString.lowercased(), kind: .epub, parentId: "root", name: "river.epub",
+            markdown: "", pdfPath: try mac.resolveAttachment(path: asset.path).path, revision: 1,
+            localGeneration: 0, state: "active", purgeAt: nil, status: .savedLocal, annotationsJSON: "[]",
+            metadataJSON: try metadata.json(), pdfBlobId: asset.blobId)
+        try mac.saveDocument(doc, enqueue: false)
+        try phone.applyRemoteSnapshotPage([doc.syncSnapshot])
+        let path = volume.sections[0].path
+        let first = try XCTUnwrap(EPUBMark(fileHash: asset.sha256, path: path, block: 1, chapter: chapter, selection: NSRange(location: 0, length: 4)))
+        XCTAssertEqual(first.quote, "岸边的树")
+        XCTAssertNil(EPUBMark(fileHash: asset.sha256, path: path, block: 2, chapter: chapter, selection: NSRange(location: 0, length: 2)))
+        var second = try XCTUnwrap(EPUBMark(fileHash: asset.sha256, path: path, block: 3, chapter: chapter, selection: NSRange(location: 0, length: 2)))
+        second.comment = "听见了水声"
+        try mac.changeEPUBMark(id: doc.id, blobID: asset.blobId, from: nil, to: first)
+        try phone.changeEPUBMark(id: doc.id, blobID: asset.blobId, from: nil, to: second)
+        let local = try XCTUnwrap(mac.loadDocument(id: doc.id))
+        let remote = try XCTUnwrap(phone.loadDocument(id: doc.id))
+        let merge = SnapshotMerger.merge(base: doc.syncSnapshot, local: local.syncSnapshot, remote: remote.syncSnapshot)
+        XCTAssertFalse(merge.hasConflict)
+        XCTAssertEqual(merge.snapshot["metadata"]?.object?["epubMarks"]?.object?.count, 2)
+        XCTAssertNil(merge.snapshot["annotations"])
+        var merged = merge.snapshot
+        merged["revision"] = .integer(2)
+        let url = folder.appendingPathComponent("reader")
+        let reader = try DocumentStore(directory: url)
+        try reader.applyRemoteSnapshotPage([merged])
+        try reader.recordEPUBPosition(id: doc.id, deviceID: "reader", blobID: asset.blobId, fileHash: asset.sha256,
+                                      section: 0, sectionCount: 2, location: EPUBLocation(path: path, block: 1, blockCount: 4))
+        XCTAssertEqual(try reader.loadDocument(id: doc.id)?.epubMarks, [first, second])
+        var edit = first
+        edit.comment = "记下一句话"
+        edit.color = .green
+        try reader.changeEPUBMark(id: doc.id, blobID: asset.blobId, from: first, to: edit)
+        XCTAssertThrowsError(try reader.changeEPUBMark(id: doc.id, blobID: asset.blobId, from: first, to: nil))
+        XCTAssertThrowsError(try reader.changeEPUBMark(id: doc.id, blobID: "stale", from: edit, to: nil))
+        try reader.changeEPUBMark(id: doc.id, blobID: asset.blobId, from: second, to: nil)
+        let reopened = try XCTUnwrap(DocumentStore(directory: url).loadDocument(id: doc.id))
+        XCTAssertEqual(reopened.epubMarks, [edit])
+        XCTAssertEqual(reopened.catalog.readingPositions.count, 1)
+        XCTAssertEqual(try reader.pending().first?.action, "updateDocument")
+        XCTAssertEqual(try EPUBBook.read(URL(fileURLWithPath: XCTUnwrap(local.originalPath))), data)
+    }
+
     func testEPUBOverIsolatedHTTPOnDemandThenSyncProgressBack() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let address = env["TEST_TOKENLIBRARY_URL"], let url = URL(string: address),
@@ -164,11 +234,32 @@ final class EPUBTests: XCTestCase, @unchecked Sendable {
         let volume = try EPUBBook(data: bytes)
         let chapter = try await volume.chapter(0)
         let anchor = EPUBLocation(path: volume.sections[0].path, block: 2, blockCount: chapter.blocks.count)
+        let highlight = try XCTUnwrap(EPUBMark(fileHash: asset.sha256, path: anchor.path, block: 1,
+            chapter: chapter, selection: NSRange(location: 3, length: 1)))
+        var annotation = try XCTUnwrap(EPUBMark(fileHash: asset.sha256, path: anchor.path, block: 3,
+            chapter: chapter, selection: NSRange(location: 0, length: 2), color: .blue))
+        annotation.comment = "这一段的声音"
+        // Each device adds its first mark before it can see the other device's changes.
+        try mac.changeEPUBMark(id: id, blobID: asset.blobId, from: nil, to: highlight)
+        try phone.changeEPUBMark(id: id, blobID: asset.blobId, from: nil, to: annotation)
         try phone.recordEPUBPosition(id: id, deviceID: "phone", blobID: asset.blobId, fileHash: asset.sha256,
                                      section: 0, sectionCount: 2, location: anchor)
         _ = try await b.synchronize(store: phone)
         _ = try await a.synchronize(store: mac)
+        _ = try await b.synchronize(store: phone)
         XCTAssertEqual(try mac.loadDocument(id: id)?.catalog.readingPositions.first?.epub, anchor)
+        XCTAssertEqual(try mac.loadDocument(id: id)?.epubMarks, [highlight, annotation])
+        XCTAssertEqual(try phone.loadDocument(id: id)?.epubMarks, [highlight, annotation])
+        try mac.changeEPUBMark(id: id, blobID: asset.blobId, from: highlight, to: nil)
+        var edited = annotation
+        edited.comment = "水声与风声"
+        try phone.changeEPUBMark(id: id, blobID: asset.blobId, from: annotation, to: edited)
+        _ = try await a.synchronize(store: mac)
+        _ = try await b.synchronize(store: phone)
+        _ = try await a.synchronize(store: mac)
+        XCTAssertEqual(try mac.loadDocument(id: id)?.epubMarks, [edited])
+        XCTAssertEqual(try phone.loadDocument(id: id)?.epubMarks, [edited])
+        XCTAssertTrue(try mac.pending().isEmpty)
         XCTAssertTrue(try phone.pending().isEmpty)
     }
 }

@@ -63,7 +63,18 @@ struct EPUBReader: View {
     @State private var jump: Jump?
     private struct Jump: Equatable {
         let block: Int
+        let anchor: UnitPoint
         let token = UUID()
+
+        init(block: Int, in chapter: EPUBChapter, range: NSRange? = nil) {
+            self.block = block
+            if let range, chapter.blocks.indices.contains(block) {
+                // A single block can span several screens at large type sizes.
+                let length = max(1, chapter.blocks[block].text.utf16.count)
+                let middle = CGFloat(range.location) + CGFloat(range.length) / 2
+                anchor = UnitPoint(x: 0.5, y: middle / CGFloat(length))
+            } else { anchor = .top }
+        }
     }
     @State private var failure: String?
     @State private var pending: Save?
@@ -72,6 +83,24 @@ struct EPUBReader: View {
     @State private var settings = false
     @State private var filter = ""
     @State private var completed = false
+    @State private var marks: [EPUBMark] = []
+    @State private var showingMarks = false
+    @State private var editing: MarkEditor?
+    @State private var pendingMarkJump: EPUBMark?
+    @State private var notice: String?
+    #if os(macOS)
+    @State private var selection: Selection?
+    private struct Selection {
+        weak var view: EPUBTextView?
+        let range: NSRange
+    }
+    #endif
+
+    private struct MarkEditor: Identifiable {
+        let mark: EPUBMark
+        let isNew: Bool
+        var id: String { mark.id }
+    }
 
     private struct Target: Hashable {
         let section: Int
@@ -114,7 +143,24 @@ struct EPUBReader: View {
                         .transition(.opacity)
                 } else { ProgressView("正在打开书页…") }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                if let notice {
+                    Text(notice).font(.callout).foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(LibraryPalette.evergreen, in: Capsule()).padding(12)
+                        .allowsHitTesting(false)
+                        .task(id: notice) {
+                            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                            self.notice = nil
+                        }
+                }
+            }
+            #if os(macOS)
+            if let selection { selectionBar(selection) }
+            else if count > 0 { footer }
+            #else
             if count > 0 { footer }
+            #endif
         }
         .foregroundStyle(paper.ink).tint(paper.accent)
         .background(paper.paper)
@@ -141,7 +187,15 @@ struct EPUBReader: View {
         }
         .onDisappear { save() }
         .onChange(of: phase) { _, phase in if phase != .active { save() } }
+        .onChange(of: document.metadataJSON, initial: true) { _, _ in marks = document.epubMarks }
         .sheet(isPresented: $showingContents) { contents }
+        .sheet(isPresented: $showingMarks) {
+            EPUBMarkList(marks: marks, sections: book?.sections ?? [], fileHash: fileHash,
+                         jump: jumpToMark, save: saveMark)
+        }
+        .sheet(item: $editing) { item in
+            EPUBMarkEditor(mark: item.mark, isNew: item.isNew, save: saveMark)
+        }
     }
 
     private var controls: some View {
@@ -155,6 +209,14 @@ struct EPUBReader: View {
                     Text("第 \(section + 1) 节  /  \(count)").font(.caption2.monospacedDigit()).opacity(0.64)
                 }
             }.frame(maxWidth: .infinity)
+            Button {
+                showingMarks = true
+            } label: {
+                Image(systemName: marks.isEmpty ? "text.bubble" : "text.bubble.fill")
+                    .frame(width: 40, height: 40).contentShape(Rectangle())
+            }
+            .accessibilityLabel("高亮与批注").help("高亮与批注")
+            .keyboardShortcut("a", modifiers: [.command, .shift])
             Button { settings.toggle() } label: {
                 Image(systemName: "textformat.size").frame(width: 40, height: 40).contentShape(Rectangle())
             }.accessibilityLabel("排版与主题").help("排版与主题")
@@ -214,6 +276,9 @@ struct EPUBReader: View {
 
     private func pages(_ book: EPUBBook, _ chapter: EPUBChapter) -> some View {
         let spacing = size * 0.85
+        let path = book.sections[section].path
+        let byBlock = Dictionary(grouping: marks.filter { $0.location.path == path && $0.fileHash == fileHash },
+                                 by: \.location.block)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: size * 0.85) {
@@ -223,10 +288,7 @@ struct EPUBReader: View {
                             if let image = part.image {
                                 EPUBIllustration(book: book, path: image, alt: part.text)
                             } else {
-                                paragraph(part)
-                                    .contextMenu {
-                                        Button("摘录并写随书笔记") { excerpt(part, block: i, chapter: chapter, book: book) }
-                                    }
+                                paragraph(part, block: i, chapter: chapter, path: path, marks: byBlock[i] ?? [])
                             }
                         }
                         // Keep the paragraph crossing the top reading margin, even on
@@ -244,9 +306,8 @@ struct EPUBReader: View {
                 .padding(.horizontal, 24).padding(.vertical, 34)
                 .frame(maxWidth: .infinity)
             }
-            .textSelection(.enabled)
             .onChange(of: jump, initial: true) { _, new in
-                if let new { proxy.scrollTo(new.block, anchor: .top) }
+                if let new { proxy.scrollTo(new.block, anchor: new.anchor) }
             }
             .onChange(of: [size, leading, measure, serif ? 1 : 0]) { _, _ in
                 if let block { proxy.scrollTo(block, anchor: .top) }
@@ -254,14 +315,30 @@ struct EPUBReader: View {
         }
     }
 
-    private func paragraph(_ part: EPUBBlock) -> some View {
+    private func paragraph(_ part: EPUBBlock, block: Int, chapter: EPUBChapter, path: String, marks: [EPUBMark]) -> some View {
         let heading = part.style == .heading || part.style == .subtitle
         let multiplier = part.style == .heading ? 1.45 : part.style == .subtitle ? 1.16 : 1.0
-        return Text(verbatim: part.text)
-            .font(serif ? .custom(heading ? "Songti SC Bold" : "Songti SC", size: size * multiplier)
-                  : .system(size: size * multiplier, weight: heading ? .semibold : .regular))
-            .lineSpacing(size * leading)
-            .fixedSize(horizontal: false, vertical: true)
+        let ranges = marks.compactMap { mark in
+            mark.range(fileHash: fileHash, path: path, chapter: chapter).map { (mark, $0) }
+        }
+        var paragraph = EPUBText(text: part.text, size: size * multiplier, spacing: size * leading,
+                                 heading: heading, serif: serif, ink: paper.ink, night: paper == .dark,
+                                 marks: ranges) { action, range in
+            guard let mark = EPUBMark(fileHash: fileHash, path: path, block: block, chapter: chapter, selection: range) else { return }
+            handle(action, mark: mark)
+        } openMark: { id in
+            if let mark = self.marks.first(where: { $0.id == id }) {
+                editing = MarkEditor(mark: mark, isNew: false)
+            }
+        }
+        #if os(macOS)
+        paragraph.selectionChanged = { view, range in
+            if range.length > 0, view.window != nil, book?.sections[section].path == path {
+                selection = Selection(view: view, range: range)
+            } else if selection?.view === view { selection = nil }
+        }
+        #endif
+        return paragraph
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, heading ? size * 0.5 : 0)
             .padding(.leading, part.style == .quote ? 20 : 0)
@@ -270,6 +347,30 @@ struct EPUBReader: View {
             }
             .accessibilityAddTraits(heading ? .isHeader : [])
     }
+
+    #if os(macOS)
+    private func selectionBar(_ selected: Selection) -> some View {
+        HStack(spacing: 14) {
+            ForEach(EPUBTextAction.allCases, id: \.self) { action in
+                Button {
+                    selection = nil
+                    selected.view?.performAction(action, range: selected.range)
+                } label: {
+                    Label(action.title, systemImage: action.icon).frame(minHeight: 32).contentShape(Rectangle())
+                }
+                .keyboardShortcut(action == .highlight ? "h" : action == .comment ? "m" : "e", modifiers: [.command, .shift])
+            }
+            Divider().frame(height: 16)
+            Button {
+                selected.view?.setSelectedRange(NSRange(location: 0, length: 0))
+                selection = nil
+            } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
+                .keyboardShortcut(.cancelAction).accessibilityLabel("取消选择")
+        }
+        .buttonStyle(.borderless).controlSize(.large).frame(maxWidth: .infinity, minHeight: 48)
+        .background(paper.accent.opacity(0.07))
+    }
+    #endif
 
     private var footer: some View {
         VStack(spacing: 0) {
@@ -365,12 +466,24 @@ struct EPUBReader: View {
         } catch is CancellationError {} catch { failure = error.localizedDescription }
     }
 
-    private func go(_ index: Int, fragment: String? = nil) {
+    private func go(_ index: Int, fragment: String? = nil, mark: EPUBMark? = nil) {
         guard let book, book.sections.indices.contains(index) else { return }
+        #if os(macOS)
+        selection = nil
+        #endif
         if index == section, let chapter {
-            jump = Jump(block: min(fragment.flatMap { chapter.anchors[$0] } ?? 0, chapter.blocks.count - 1))
+            if let mark {
+                guard let range = mark.range(fileHash: fileHash, path: book.sections[index].path, chapter: chapter) else {
+                    notice = "原文位置已变化，批注仍保留在列表中"
+                    return
+                }
+                jump = Jump(block: mark.location.block, in: chapter, range: range)
+            } else {
+                jump = Jump(block: min(fragment.flatMap { chapter.anchors[$0] } ?? 0, chapter.blocks.count - 1), in: chapter)
+            }
             return
         }
+        pendingMarkJump = mark
         save()
         chapter = nil
         failure = nil
@@ -383,15 +496,24 @@ struct EPUBReader: View {
             let data = try await volume.chapter(destination.section)
             try Task.checkCancellation()
             guard target == destination else { return }
+            var selectionRange: NSRange?
             if previewingSource, let excerpt = model.epubPreview, let location = excerpt.epub,
                volume.sections[destination.section].path == location.path, destination.block == location.block {
                 guard data.blocks.count == location.blockCount, data.blocks.indices.contains(location.block),
-                      data.blocks[location.block].text == excerpt.quote else { throw TransferError.hashMismatch }
+                      let range = location.range(of: excerpt.quote, in: data.blocks[location.block].text) else { throw TransferError.hashMismatch }
+                if location.utf16Offset != nil { selectionRange = range }
             }
-            let offset = destination.fragment.flatMap { data.anchors[$0] } ?? destination.block
+            var offset = destination.fragment.flatMap { data.anchors[$0] } ?? destination.block
+            if let mark = pendingMarkJump {
+                pendingMarkJump = nil
+                if let range = mark.range(fileHash: fileHash, path: volume.sections[destination.section].path, chapter: data) {
+                    offset = mark.location.block
+                    selectionRange = range
+                } else { notice = "原文位置已变化，批注仍保留在列表中" }
+            }
             let initial = min(max(0, offset), data.blocks.count - 1)
             block = initial
-            jump = initial == 0 ? nil : Jump(block: initial)
+            jump = initial == 0 && selectionRange == nil ? nil : Jump(block: initial, in: data, range: selectionRange)
             withAnimation(reduced ? nil : LibraryMotion.fade) { chapter = data }
             remember()
         } catch is CancellationError {} catch {
@@ -417,14 +539,46 @@ struct EPUBReader: View {
         } catch { if store === model.store { model.reportLocal("标为已读", error: error) } }
     }
 
-    private func excerpt(_ part: EPUBBlock, block index: Int, chapter: EPUBChapter, book: EPUBBook) {
-        guard book.sections.indices.contains(section), !fileHash.isEmpty, store === model.store else { return }
-        let anchor = EPUBLocation(path: book.sections[section].path, block: index, blockCount: chapter.blocks.count)
-        do {
-            let note = try store.createCatalogNote(sourceID: document.id, quote: part.text, fileHash: fileHash, insideBook: true, epub: anchor)
-            model.catalogChanged()
-            model.openDocument(note)
-        } catch { model.reportLocal("保存摘录", error: error) }
+    private func handle(_ action: EPUBTextAction, mark: EPUBMark) {
+        #if os(macOS)
+        selection = nil
+        #endif
+        guard let book, let chapter, book.sections.indices.contains(section), store === model.store,
+              mark.range(fileHash: fileHash, path: book.sections[section].path, chapter: chapter) != nil else { return }
+        let existing = marks.last { $0.fileHash == fileHash && $0.location == mark.location && $0.quote == mark.quote }
+        switch action {
+        case .highlight:
+            guard existing == nil else { notice = "这段文字已高亮"; return }
+            do { try saveMark(nil, mark) }
+            catch { model.reportLocal("保存高亮", error: error) }
+        case .comment:
+            editing = MarkEditor(mark: existing ?? mark, isNew: existing == nil)
+        case .excerpt:
+            do {
+                let note = try store.createCatalogNote(sourceID: document.id, quote: mark.quote, fileHash: fileHash,
+                                                       insideBook: true, epub: mark.location)
+                model.catalogChanged()
+                model.openDocument(note)
+            } catch { model.reportLocal("保存摘录", error: error) }
+        }
+    }
+
+    private func saveMark(_ old: EPUBMark?, _ new: EPUBMark?) throws {
+        guard store === model.store, let blob = document.originalBlobID else { throw CatalogError.notFound }
+        if let new, new.fileHash != fileHash { throw TransferError.hashMismatch }
+        try store.changeEPUBMark(id: document.id, blobID: blob, from: old, to: new)
+        model.catalogChanged()
+        if let updated = model.documents.first(where: { $0.id == document.id }) { marks = updated.epubMarks }
+        notice = new.map { $0.comment.isEmpty ? "已保存高亮" : "已保存批注" } ?? "已删除标记"
+    }
+
+    private func jumpToMark(_ mark: EPUBMark) {
+        showingMarks = false
+        guard mark.fileHash == fileHash, let index = book?.sections.firstIndex(where: { $0.path == mark.location.path }) else {
+            notice = "原件已变化，批注仍保留在列表中"
+            return
+        }
+        go(index, mark: mark)
     }
 
     private func save() {

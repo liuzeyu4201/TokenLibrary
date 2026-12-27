@@ -328,9 +328,21 @@ public struct EPUBLocation: Codable, Equatable, Sendable {
     public let path: String
     public let block: Int
     public let blockCount: Int
-    public init(path: String, block: Int, blockCount: Int) {
+    /// Native text views express selections in UTF-16. Old excerpts cover the whole block.
+    public let utf16Offset: Int?
+    public init(path: String, block: Int, blockCount: Int, utf16Offset: Int? = nil) {
         self.path = path
         self.block = block
         self.blockCount = blockCount
+        self.utf16Offset = utf16Offset
+    }
+
+    public func range(of quote: String, in text: String) -> NSRange? {
+        let start = utf16Offset ?? 0, length = quote.utf16.count, count = text.utf16.count
+        guard start >= 0, start <= count, length > 0, length <= count - start,
+              utf16Offset != nil || length == count else { return nil }
+        let range = NSRange(location: start, length: length)
+        guard let indices = Range(range, in: text), text[indices].utf16.elementsEqual(quote.utf16) else { return nil }
+        return range
     }
 }
