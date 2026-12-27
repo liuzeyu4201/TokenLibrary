@@ -12,8 +12,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      AUDIT_OUTPUT: ${{ runner.temp }}/security-audit-tokenlibrary
     steps:
       - uses: actions/checkout@v4
 
@@ -29,6 +27,7 @@ jobs:
       - name: Run security audit
         env:
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          AUDIT_OUTPUT: ${{ runner.temp }}/security-audit-tokenlibrary
         run: |
           if [ -z "$XAI_API_KEY" ]; then
             echo "XAI_API_KEY is not set. Add it under GitHub Settings, Secrets and variables, Actions."
@@ -40,6 +39,8 @@ jobs:
 
       - name: Check confirmed high findings
         if: always()
+        env:
+          AUDIT_OUTPUT: ${{ runner.temp }}/security-audit-tokenlibrary
         run: node .github/scripts/check-security-audit.mjs "$AUDIT_OUTPUT/findings.json"
 
       - name: Upload audit report
