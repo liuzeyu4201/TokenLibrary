@@ -121,7 +121,21 @@ struct EPUBText: ViewRepresentable {
     func updateNSView(_ view: EPUBTextView, context: Context) {
         view.content = self
         let styled = styledText
-        if view.textStorage?.isEqual(to: styled) != true { view.textStorage?.setAttributedString(styled) }
+        // AppKit fixes up fonts in textStorage during layout. Compare our own
+        // inputs so presenting the selection bar never rewrites the paragraph.
+        guard let storage = view.textStorage, view.renderedText?.isEqual(to: styled) != true else { return }
+        view.renderedText = styled
+        if storage.string.utf16.elementsEqual(styled.string.utf16) {
+            // An expiring source preview or a synced highlight changes only
+            // attributes. Replacing the characters would collapse the selection.
+            storage.beginEditing()
+            styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attributes, range, _ in
+                storage.setAttributes(attributes, range: range)
+            }
+            storage.endEditing()
+        } else {
+            storage.setAttributedString(styled)
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: EPUBTextView, context: Context) -> CGSize? {
@@ -163,6 +177,7 @@ struct EPUBText: ViewRepresentable {
 #if os(macOS)
 final class EPUBTextView: NSTextView, NSTextViewDelegate {
     var content: EPUBText?
+    fileprivate var renderedText: NSAttributedString?
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
