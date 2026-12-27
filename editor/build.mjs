@@ -5,7 +5,18 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 const root=dirname(fileURLToPath(import.meta.url)), dist=join(root,'dist');
 rmSync(dist,{recursive:true,force:true}); mkdirSync(dist,{recursive:true});
-await build({entryPoints:[join(root,'src/editor.js')], bundle:true, outfile:join(dist,'editor.js'), format:'iife', target:['safari17','chrome120'], minify:true, legalComments:'linked', loader:{'.woff':'file','.woff2':'file','.ttf':'file'}, assetNames:'fonts/[name]-[hash]'});
+// Milkdown 7.22 hardcodes a 200 ms throttle on block hover. Only its block
+// plugin uses this frame scheduler. All other lodash imports stay untouched.
+const blockHover = {
+  name: 'block-hover',
+  setup(builder) {
+    builder.onResolve({filter:/^lodash-es$/}, ({importer}) => {
+      if (importer.endsWith('/@milkdown/plugin-block/lib/index.js'))
+        return {path:join(root,'src/block-hover.js')};
+    });
+  },
+};
+await build({entryPoints:[join(root,'src/editor.js')], plugins:[blockHover], bundle:true, outfile:join(dist,'editor.js'), format:'iife', target:['safari17','chrome120'], minify:true, legalComments:'linked', loader:{'.woff':'file','.woff2':'file','.ttf':'file'}, assetNames:'fonts/[name]-[hash]'});
 copyFileSync(join(root,'index.html'),join(dist,'index.html'));
 const lock=readFileSync(join(root,'package-lock.json'),'utf8');
 writeFileSync(join(dist,'build.json'),JSON.stringify({lockSHA256:createHash('sha256').update(lock).digest('hex')},null,2));

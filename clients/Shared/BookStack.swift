@@ -62,6 +62,9 @@ struct BookGrid<Content: View, Actions: View>: View {
         }
         .environment(\.shelfEntrance, !interacted)
         .environment(\.bookCovers, reduced ? nil : jackets)
+        // Removing the final note invalidates the selection on the next shelf
+        // snapshot. Use the same return motion as a manual collapse.
+        .animation(reduced ? nil : OutlineMotion.move(open: false), value: expanded != nil && selection == nil)
         .onChange(of: selection) { _, value in
             if value == nil { expanded = nil }
         }
@@ -117,9 +120,9 @@ private extension EnvironmentValues {
     }
 
     static func additionalNote(_ offset: Int) -> AnyTransition {
-        guard (0..<5).contains(offset) else { return .identity }
         let reveal = AnyTransition.offset(x: -10, y: -4).combined(with: .opacity)
-        return .asymmetric(insertion: reveal.animation(enter(Double(offset) * 0.045)), removal: .identity)
+        let arrival = (0..<5).contains(offset) ? reveal.animation(enter(Double(offset) * 0.045)) : AnyTransition.identity
+        return .asymmetric(insertion: arrival, removal: .opacity.combined(with: .offset(x: -8)))
     }
 }
 
@@ -262,6 +265,7 @@ private struct BookOutline<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var action: NotebookAction?
+    @State private var trash: LibraryDocument?
     @State private var allNotes = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var unfolded = false
@@ -324,6 +328,7 @@ private struct BookOutline<Actions: View>: View {
                 .animation(OutlineMotion.move(open: true), value: visible)
         }
         .onAppear { unfolded = true }
+        .modifier(BookNoteTrash(target: $trash, store: model.store, onChange: model.catalogChanged))
         .sheet(item: $action) { request in
             NotebookSheet(action: request, documents: model.documents, store: model.store,
                           root: model.rootFor(book.document.parentId)) { note, created in
@@ -390,10 +395,8 @@ private struct BookOutline<Actions: View>: View {
                 ForEach(entries) { note in
                     // Bound both the lookup and the cascade to the first screen.
                     let rank = entries.prefix(2 * previewCount).firstIndex { $0.id == note.id } ?? 2 * previewCount
-                    Button { edit(note.document) } label: {
-                        noteRow(note, rank: rank)
-                    }
-                    .transition(reduced ? .identity : OutlineMotion.additionalNote(rank - previewCount))
+                    noteRow(note, rank: rank)
+                        .transition(reduced ? .identity : OutlineMotion.additionalNote(rank - previewCount))
                 }
                 if entries.count < notes.count {
                     Button {
@@ -407,21 +410,23 @@ private struct BookOutline<Actions: View>: View {
                         }.padding(.leading, 9).foregroundStyle(LibraryPalette.pine).contentShape(Rectangle())
                     }.reveal(visible, after: 0.40)
                 }
-            }
+            }.animation(reduced ? nil : LibraryMotion.glide, value: notes.count)
         }
     }
 
     private func noteRow(_ note: ShelfItem, rank: Int) -> some View {
         let delay = 0.18 + Double(rank) * 0.04
-        return HStack(spacing: 12) {
-            Image(systemName: "doc.text").font(.system(size: 16)).foregroundStyle(LibraryPalette.muted)
-            NoteSummary(note: note, store: model.store)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(LibraryPalette.muted)
+        return BookNoteRow(note: note.document, action: $action, trash: $trash, open: edit) {
+            HStack(spacing: 12) {
+                Image(systemName: "doc.text").font(.system(size: 16)).foregroundStyle(LibraryPalette.muted)
+                NoteSummary(note: note, store: model.store)
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 9).padding(.leading, 8)
+            .frame(minHeight: 54)
         }
-        .multilineTextAlignment(.leading)
-        .padding(.vertical, 9).padding(.horizontal, 8)
-        .frame(minHeight: 54).shelfHighlight()
+        .shelfHighlight()
         .reveal(visible, after: delay + 0.04, x: -12, y: 4)
         .padding(.leading, 38)
         .overlay(alignment: .leading) {

@@ -1972,7 +1972,7 @@ struct LibraryView: View {
                 }
                 #endif
             } else {
-                EditorScreen(docId: document.id, model: model, store: model.store)
+                EditorScreen(docId: document.id, model: model, store: model.store, close: closeReading)
             }
         }
         .id(model.store.root.path + "/" + document.id)
@@ -2166,6 +2166,8 @@ struct EditorScreen: View {
     let docId: String
     @ObservedObject var model: AppModel
     let store:DocumentStore
+    let close: () -> Void
+    @State private var trash: LibraryDocument?
     @State private var editorHandle=EditorBridgeHandle()
     @State private var inspecting = false
     @State private var stickyPresented = false
@@ -2219,8 +2221,22 @@ struct EditorScreen: View {
                             }
                         }
                         Button("导出") { editorHandle.flush { if $0 { model.prepareExport(doc) } } }
+                        if doc.catalog.noteHome?.kind == .book && !doc.catalog.archived {
+                            Divider()
+                            DeleteBookNoteButton {
+                                editorHandle.flush { saved in
+                                    guard saved, store === model.store, model.selectedId == doc.id else { return }
+                                    trash = doc
+                                }
+                            }
+                        }
                     } label: { InkGlyph(name: "ellipsis.circle").frame(width: 22, height: 22) }
+                    .accessibilityLabel("笔记操作").help("笔记操作")
                 }
+                .modifier(BookNoteTrash(target: $trash, store: store) {
+                    close()
+                    model.catalogChanged()
+                })
                 #if canImport(UIKit)
                 .sheet(isPresented: $stickyPresented) {
                     NavigationStack {

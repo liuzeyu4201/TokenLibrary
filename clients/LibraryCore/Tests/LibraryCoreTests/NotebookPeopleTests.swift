@@ -64,6 +64,47 @@ final class NotebookPeopleTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(try store.notePreview(id: note.id))
     }
 
+    func testTrashAndRestoreOnlyTheSelectedBookNote() throws {
+        let store = try DocumentStore(directory: root())
+        let source = try book("A.pdf", store: store)
+        let first = try store.createCatalogNote(sourceID: source.id, quote: "原文", insideBook: true)
+        let other = try store.createNotebookItem(title: "保留", home: .book(source.id), rootID: "root")
+        _ = try store.updateMarkdown(id: first.id, markdown: "最后一次编辑")
+
+        try store.trash(id: first.id, ifAttachedTo: source.id)
+        let removed = try XCTUnwrap(store.loadDocument(id: first.id))
+        XCTAssertEqual(removed.state, "trashed")
+        XCTAssertNotNil(removed.purgeAt)
+        XCTAssertEqual(try store.loadDocument(id: source.id)?.state, "active")
+        XCTAssertEqual(try NotebookIndex(store.listDocuments()).attached[source.id], [other.id])
+        XCTAssertThrowsError(try store.trash(id: first.id, ifAttachedTo: source.id))
+        XCTAssertEqual(try store.pending().filter { $0.action == "trash" }.map(\.objectId), [first.id])
+
+        try store.trash(id: other.id, ifAttachedTo: source.id)
+        XCTAssertNil(try NotebookIndex(store.listDocuments()).attached[source.id])
+        try store.restore(id: first.id)
+        XCTAssertEqual(try NotebookIndex(store.listDocuments()).attached[source.id], [first.id])
+        let restored = try XCTUnwrap(store.loadDocument(id: first.id))
+        XCTAssertEqual(restored.markdown, "最后一次编辑")
+        XCTAssertEqual(restored.catalog.excerpts.first?.quote, "原文")
+    }
+
+    func testStaleBookNoteConfirmationCannotTrashAMovedNoteOrTheBook() throws {
+        let store = try DocumentStore(directory: root())
+        let source = try book("A.pdf", store: store)
+        let note = try store.createNotebookItem(title: "记录", home: .book(source.id), rootID: "root")
+        try store.placeNoteItem(id: note.id, in: .unfiled)
+        let before = try store.pending()
+        XCTAssertThrowsError(try store.trash(id: note.id, ifAttachedTo: source.id))
+        XCTAssertThrowsError(try store.trash(id: source.id, ifAttachedTo: source.id))
+        XCTAssertEqual(try store.pending(), before)
+        XCTAssertEqual(try store.loadDocument(id: note.id)?.state, "active")
+        try store.placeNoteItem(id: note.id, in: .book(source.id))
+        try store.trash(id: source.id)
+        XCTAssertThrowsError(try store.trash(id: note.id, ifAttachedTo: source.id))
+        XCTAssertTrue(try NotebookIndex(store.listDocuments()).standalone.contains(note.id))
+    }
+
     func testBookIsACollectionAndExcerptProvenanceIsIndependent() throws {
         let store = try DocumentStore(directory: root())
         let a = try book("A.pdf", store: store), b = try book("B.pdf", store: store)

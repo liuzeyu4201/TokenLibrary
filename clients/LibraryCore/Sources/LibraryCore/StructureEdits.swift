@@ -3,12 +3,14 @@ import GRDB
 
 public enum StructureEditError: LocalizedError, Sendable {
     case invalidName, duplicateName, duplicateID, unavailableDocument, invalidFolder, crossLibrary, cycle, rootProtected, topicDestination
+    case noteNoLongerAttached
     public var errorDescription: String? {
         switch self {
         case .invalidName: return "名称无效：请勿使用路径分隔符、控制字符、单独的点，名称连同扩展名不能超过 240 字节。"
         case .duplicateName: return "目标文件夹中已有同名资料（名称不区分大小写），请换一个名称。"
         case .duplicateID: return "资料标识已存在，未覆盖原资料。请重试创建。"
         case .unavailableDocument: return "资料已移到回收站或被删除，请先恢复或保存副本。"
+        case .noteNoLongerAttached: return "这篇笔记已不在这本书中。请刷新后检查它的位置。"
         case .invalidFolder: return "目标文件夹已删除或目录结构不完整，请选择其他位置。"
         case .crossLibrary: return "不能直接移动到其他资料库，请使用资料库迁入或导出功能。"
         case .cycle: return "不能把文件夹移动到自身或其子文件夹中。"

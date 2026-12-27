@@ -9,6 +9,7 @@ import { updateSourceValue } from './source-selection.js';
 import { guardListSelection, updateRichDocument } from './rich-updates.js';
 import { linkSchema } from '@milkdown/kit/preset/commonmark';
 import { bindToolbar, showMode, observeRichEditor, applyFormat } from './toolbar.js';
+import { blockDrag } from './block-drag.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
@@ -451,7 +452,9 @@ document.addEventListener('click', event => {
   if (/^https?:|^mailto:|^tokenlibrary:/i.test(url) && window.webkit) { event.preventDefault(); native('tlOpenLink', url); }
 });
 async function start() {
+  const drag = blockDrag();
   crepe = new Crepe({ root: rich, defaultValue:'', features:{[Crepe.Feature.AI]:false}, featureConfigs:{
+    [Crepe.Feature.BlockEdit]: {blockHandle:{getPosition:drag.getPosition}},
     [Crepe.Feature.Placeholder]: {text:'开始记录你的想法…'},
     [Crepe.Feature.ImageBlock]: { onUpload:upload, inlineOnUpload:upload, blockOnUpload:upload, proxyDomURL:assetURL,
       blockUploadButton:'选择图片', inlineUploadButton:'选择图片', blockCaptionPlaceholderText:'图片说明',
@@ -478,6 +481,7 @@ async function start() {
   });
   observeRichEditor(crepe.editor, scheduleRichSave);
   await crepe.create();
+  drag.install(crepe.editor);
   installImageDescriptions(crepe.editor);
   guardListSelection(crepe.editor);
   ready = true;

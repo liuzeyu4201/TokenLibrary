@@ -101,6 +101,7 @@ struct BookWorkspace: View {
     @State private var position: ReadingLink?
     @State private var pendingLink: ReadingLink?
     @State private var action: NotebookAction?
+    @State private var trash: LibraryDocument?
     @AppStorage("reading.notes.width") private var width = 440.0
     @State private var dragStart: CGFloat?
 
@@ -145,6 +146,12 @@ struct BookWorkspace: View {
                 .keyboardShortcut("n", modifiers: [.control, .command])
             }
         }
+        .modifier(BookNoteTrash(target: $trash, store: store) {
+            noteID = nil
+            choosing = true
+            editor = EditorBridgeHandle()
+            model.catalogChanged()
+        })
         .sheet(item: $action) { request in
             NotebookSheet(action: request, documents: model.documents, store: store,
                           root: (try? store.noteRoot(for: book.id)) ?? "") { item, created in
@@ -195,6 +202,11 @@ struct BookWorkspace: View {
                     .disabled(position == nil || note.catalog.archived)
                     .help(book.kind == .pdf ? "在笔记中插入当前页链接" : "链接到选中的文字，未选字时链接到当前段落")
                     .fixedSize()
+                    if !note.catalog.archived {
+                        Button { afterSaving { trash = note } } label: {
+                            Image(systemName: "trash").frame(width: 24, height: 32)
+                        }.help("删除当前笔记").accessibilityLabel("删除当前笔记")
+                    }
                 } else {
                     Label("随书笔记", systemImage: "book.pages")
                     Spacer()

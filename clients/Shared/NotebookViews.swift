@@ -295,6 +295,79 @@ struct NotebookBrowser: View {
     }
 }
 
+struct BookNoteRow<Content: View>: View {
+    let note: LibraryDocument
+    @Binding var action: NotebookAction?
+    @Binding var trash: LibraryDocument?
+    let open: (LibraryDocument) -> Void
+    @ViewBuilder let label: () -> Content
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { open(note) } label: {
+                label().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .contextMenu { if !note.catalog.archived { commands } }
+            if !note.catalog.archived {
+                Menu { commands } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(LibraryPalette.muted)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel(note.catalogTitle + "的操作").help("笔记操作")
+            }
+        }
+    }
+
+    @ViewBuilder private var commands: some View {
+        Button("重命名") { action = .rename(note) }
+        Button("移到笔记文件夹") { action = .move(note) }
+        Divider()
+        DeleteBookNoteButton { trash = note }
+    }
+}
+
+struct DeleteBookNoteButton: View {
+    let request: () -> Void
+    var body: some View {
+        Button(role: .destructive, action: request) {
+            Label("删除笔记…", systemImage: "trash")
+        }
+    }
+}
+
+/// Keep the confirmation on the owning view so a lazy row going off screen
+/// cannot redirect a pending deletion to a different note.
+struct BookNoteTrash: ViewModifier {
+    @Binding var target: LibraryDocument?
+    let store: DocumentStore
+    let onChange: () -> Void
+    @State private var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert("删除这篇随书笔记？", isPresented: Binding(
+                get: { target != nil }, set: { if !$0 { target = nil } }
+            ), presenting: target) { note in
+                Button("取消", role: .cancel) {}
+                Button("移入回收站", role: .destructive) {
+                    do {
+                        guard let home = note.catalog.noteHome, home.kind == .book, let bookID = home.id
+                        else { throw StructureEditError.noteNoLongerAttached }
+                        try store.trash(id: note.id, ifAttachedTo: bookID)
+                        onChange()
+                    } catch { failure = error.localizedDescription }
+                }
+            } message: { note in
+                Text("只删除「\(note.catalogTitle)」，原书和其他笔记会保留。\(DocumentStore.defaultTrashRetentionDays) 天内可在「设置 → 回收站」还原。")
+            }
+            .alert("未能移入回收站", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) { Button("知道了", role: .cancel) {} } message: { Text(failure ?? "") }
+    }
+}
+
 struct BookNotes: View {
     let book: LibraryDocument
     let documents: [LibraryDocument]
@@ -302,38 +375,34 @@ struct BookNotes: View {
     let onChange: () -> Void
     let open: (LibraryDocument) -> Void
     @State private var action: NotebookAction?
+    @State private var trash: LibraryDocument?
     @State private var refreshed: [LibraryDocument]?
     private var all: [LibraryDocument] { refreshed ?? documents }
     var body: some View {
         let notes = all.filter { $0.kind == .md && $0.state == "active" && $0.catalog.noteHome == .book(book.id) }
         Section {
             ForEach(notes, id: \.id) { doc in
-                HStack {
-                    Button { open(doc) } label: {
-                        NotebookLabel(title: doc.catalogTitle, detail: doc.catalog.excerpts.first?.sourceLabel ?? "")
-                    }.buttonStyle(.plain)
-                    if !doc.catalog.archived {
-                        Menu {
-                            Button("重命名") { action = .rename(doc) }
-                            Button("移到笔记文件夹") { action = .move(doc) }
-                        } label: { Image(systemName: "ellipsis").frame(minWidth: 36, minHeight: 42) }
-                        .menuStyle(.button).menuIndicator(.hidden).accessibilityLabel(doc.catalogTitle + "的操作")
-                    }
-                }
+                BookNoteRow(note: doc, action: $action, trash: $trash, open: open) {
+                    NotebookLabel(title: doc.catalogTitle, detail: doc.catalog.excerpts.first?.sourceLabel ?? "")
+                }.buttonStyle(.plain)
             }
             if !book.catalog.archived {
                 Button { action = .create(.book(book.id), directory: false) } label: { Label("新建随书笔记", systemImage: "square.and.pencil") }
                 Button { action = .attach(book) } label: { Label("从笔记文件夹移入", systemImage: "folder") }
             }
         } header: { Text("随书笔记 · \(notes.count) 篇") }
+        .modifier(BookNoteTrash(target: $trash, store: store, onChange: refresh))
         .sheet(item: $action) { request in
             NotebookSheet(action: request, documents: all, store: store, root: root(for: book)) { doc, created in
-                refreshed = try? store.listDocuments(includeBodies: false)
-                onChange()
+                refresh()
                 if created { open(doc) }
             }
         }
         .onChange(of: documents) { refreshed = nil }
+    }
+    private func refresh() {
+        refreshed = try? store.listDocuments(includeBodies: false)
+        onChange()
     }
     private func root(for doc: LibraryDocument) -> String {
         (try? store.noteRoot(for: doc.id)) ?? ""

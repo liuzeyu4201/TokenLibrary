@@ -430,10 +430,21 @@ public final class DocumentStore: @unchecked Sendable {
         }
     }
 
-    public func trash(id: String) throws {
+    public func trash(id: String, ifAttachedTo bookID: String? = nil) throws {
         try db.write { db in
             guard let targetRow = try Row.fetchOne(db, sql: "SELECT * FROM working_documents WHERE id=?", arguments: [id]) else { throw StoreError.notFound }
             let target = mapDoc(targetRow)
+            // A sync can move a note while its confirmation dialog is open.
+            // Check membership in the same transaction as the trash operation.
+            if let bookID {
+                try requireEditableStructure(target, db: db)
+                let metadata = target.catalog
+                guard target.kind == .md, metadata.noteHome == .book(bookID),
+                      let kind = try String.fetchOne(db, sql: "SELECT kind FROM working_documents WHERE id=? AND state='active'", arguments: [bookID]),
+                      DocKind(rawValue: kind)?.isBookFile == true
+                else { throw StructureEditError.noteNoLongerAttached }
+                guard !metadata.archived else { throw CatalogError.archived }
+            }
             if target.isCatalogTopic {
                 // Topics collect references. Older clients may also have placed real files inside
                 // the underlying folder; deleting a topic must preserve these files and descendants.
