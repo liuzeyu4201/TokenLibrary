@@ -180,6 +180,78 @@ final class FamilyShelfTests: XCTestCase {
         XCTAssertTrue(listing.matches.isEmpty)
     }
 
+    @MainActor func testShelfEntryOnlyExpandsForCurrentBookNotes() throws {
+        var epub = try book("river")
+        epub.kind = .epub
+        let pdf = try book("bridge")
+        func note(_ id: String, home: NoteHome, archived: Bool = false) throws -> LibraryDocument {
+            var metadata = CatalogMetadata(category: .note)
+            metadata.noteHome = home
+            metadata.sourceIDs = [pdf.id]
+            metadata.archived = archived
+            var item = try book(id, metadata)
+            item.kind = .md
+            return item
+        }
+        var trashed = try note("trash", home: .book(pdf.id))
+        trashed.state = "trashed"
+        let docs = try [epub, pdf, trashed, note("archived", home: .book(pdf.id), archived: true),
+                        note("cites", home: .unfiled), note("first", home: .book(epub.id))]
+        var opened: [String] = []
+        var expanded: [String] = []
+        func tap(_ id: String, in shelf: ShelfIndex) throws -> [String] {
+            let entry = ShelfEntryAction(item: try XCTUnwrap(shelf.items[id]), index: shelf,
+                                         open: { opened.append($0.id) }, expand: { expanded.append(id) })
+            entry.activate()
+            return entry.noteIDs
+        }
+        let initial = ShelfIndex(docs)
+        XCTAssertEqual(try tap(epub.id, in: initial), ["first"])
+        XCTAssertTrue(try tap(pdf.id, in: initial).isEmpty)
+        let moved = try ShelfIndex(docs.dropLast() + [note("first", home: .book(pdf.id)), note("second", home: .book(pdf.id))])
+        XCTAssertTrue(try tap(epub.id, in: moved).isEmpty)
+        XCTAssertEqual(try tap(pdf.id, in: moved), ["first", "second"])
+        XCTAssertEqual(opened, [pdf.id, epub.id])
+        XCTAssertEqual(expanded, [epub.id, pdf.id])
+    }
+
+    func testExpandedBookKeepsItsRowAsTheShelfResizes() throws {
+        let items = try (0..<9).map { ShelfItem(try book("book-\($0)")) }
+        let id = items[7].id
+        var metadata = CatalogMetadata(category: .note)
+        metadata.noteHome = .book(id)
+        var note = try book("note", metadata)
+        note.kind = .md
+        let docs = items.map(\.document)
+        let index = ShelfIndex(docs + [note])
+        for (columns, start) in [(5, 5), (3, 6), (1, 7)] {
+            let expanded = try XCTUnwrap(BookExpansion(id, in: items, index: index, columns: columns))
+            XCTAssertEqual(expanded.rowStart, start)
+            XCTAssertEqual(expanded.position, 7)
+        }
+        XCTAssertNil(BookExpansion(id, in: Array(items.prefix(6)), index: index, columns: 3))
+        XCTAssertNil(BookExpansion(id, in: items, index: ShelfIndex(docs), columns: 3))
+    }
+
+    func testOnlyBooksWrappingAcrossRowsNeedToCrossfade() throws {
+        let items = try (0..<13).map { ShelfItem(try book("book-\($0)")) }
+        var metadata = CatalogMetadata(category: .note)
+        metadata.noteHome = .book(items[5].id)
+        var note = try book("note", metadata)
+        note.kind = .md
+        let index = ShelfIndex(items.map(\.document) + [note])
+        for (columns, expected) in [(4, [8, 12]), (3, [6, 9, 12]), (1, [])] {
+            let selection = try XCTUnwrap(BookExpansion(items[5].id, in: items, index: index, columns: columns))
+            let changed = items.indices.filter { position in
+                let id = items[position].id
+                let before = BookSlot(position, book: id, columns: columns, selection: nil)
+                let after = BookSlot(position, book: id, columns: columns, selection: selection)
+                return before.id != after.id
+            }
+            XCTAssertEqual(changed, expected)
+        }
+    }
+
     func testEPUBHasItsOwnFilterAndResumesBySectionAndParagraph() throws {
         var metadata = CatalogMetadata(category: .book)
         metadata.authors = ["林澈"]

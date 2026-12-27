@@ -33,6 +33,7 @@ struct FolderBrowser<Actions: View>: View {
     @State private var filter = DirectoryFilter.all
     @State private var listing = DirectoryListing()
     @State private var loaded: DirectoryRequest?
+    @State private var expandedBook: String?
     @Namespace private var selection
 
     private var request: DirectoryRequest {
@@ -93,6 +94,10 @@ struct FolderBrowser<Actions: View>: View {
                     // layout. Unrelated sync revisions must not steal scroll.
                     if let target { reader.scrollTo(target, anchor: .center) }
                 }
+                .onChange(of: expandedBook) { _, id in
+                    if let id { BookOutlineAnchor(id: id).reveal(in: reader, reduced: reduced) }
+                }
+                .onChange(of: current.query) { expandedBook = nil }
                 .onChange(of: loaded?.sort) { old, _ in
                     if let id = locatedID, old != nil { reader.scrollTo(anchor(id), anchor: .center) }
                 }
@@ -205,27 +210,26 @@ struct FolderBrowser<Actions: View>: View {
                 if rows { fileRows(listing.files) }
                 else {
                     let count = max(1, Int((width + 16) / (compact ? 108 : 138)))
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: compact ? 14 : 23, alignment: .top), count: count),
-                              spacing: 22) {
-                        ForEach(listing.files) { item in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Button { open(item) } label: { Jacket(item: item) }
-                                    .buttonStyle(JacketButtonStyle()).accessibilityLabel("打开《\(item.title)》")
-                                HStack(spacing: 3) {
-                                    Button { open(item) } label: {
-                                        Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                            .multilineTextAlignment(.leading)
-                                    }
-                                    Spacer(minLength: 0)
-                                    more(item)
-                                }
-                                Text(item.byline).font(.caption).foregroundStyle(LibraryPalette.muted).lineLimit(1)
+                    BookGrid(items: listing.files, index: index, model: model, width: width, columns: count,
+                             gap: compact ? 14 : 23, spacing: 22, expanded: $expandedBook, open: open, actions: actions) { entry in
+                        let item = entry.item
+                        VStack(alignment: .leading, spacing: 8) {
+                            entry.cover
+                            HStack(spacing: 3) {
+                                Button(action: entry.activate) {
+                                    Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }.accessibilityLabel(entry.label).help(entry.label)
+                                Spacer(minLength: 0)
+                                more(item)
                             }
-                            .contextMenu { actions(item) }.draggable(item.id)
-                            .overlay { marker(item.id) }
-                            .printEntrance(listing.files.prefix(count).firstIndex { $0.id == item.id }, hinge: true)
-                            .id(anchor(item.id))
+                            Text(item.byline).font(.caption).foregroundStyle(LibraryPalette.muted).lineLimit(1)
+                            entry.disclosure
                         }
+                        .contextMenu { actions(item) }.draggable(item.id)
+                        .overlay { marker(item.id) }
+                        .printEntrance(listing.files.prefix(count).firstIndex { $0.id == item.id }, hinge: true)
+                        .id(anchor(item.id))
                     }
                 }
             }.animation(reduced ? nil : LibraryMotion.glide, value: rows)
@@ -311,42 +315,42 @@ struct FolderBrowser<Actions: View>: View {
     }
 
     private func fileRows(_ items: [ShelfItem]) -> some View {
-        LazyVStack(spacing: 9) {
-            ForEach(items) { item in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Button { open(item) } label: {
-                            HStack(spacing: 14) {
-                                if item.document.kind == .folder {
-                                    Image(systemName: "folder.fill").font(.title).foregroundStyle(LibraryPalette.pine).frame(width: 44)
-                                } else { Jacket(item: item).frame(width: 44) }
-                                fileLabel(item)
-                                Spacer(minLength: 0)
-                            }.contentShape(Rectangle())
-                        }
-                        if searching {
-                            let path = index.tree.breadcrumb(item.document.parentId, rootName: model.rootTitle)
-                            Button { locate(item) } label: {
-                                Label(path, systemImage: "folder").font(.system(size: 13))
-                                    .multilineTextAlignment(.leading).foregroundStyle(LibraryPalette.pine)
-                                    .padding(.vertical, 5).contentShape(Rectangle())
-                            }
-                            .disabled(index.tree.root(of: item.document.parentId) == nil)
-                            .padding(.leading, 58)
-                            .help("在文件夹中显示").accessibilityHint("在文件夹中显示")
-                        }
+        BookGrid(items: items, index: index, model: model, width: width, columns: 1, spacing: 9,
+                 expanded: $expandedBook, open: open, actions: actions) { entry in
+            let item = entry.item
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Button(action: entry.activate) {
+                        HStack(spacing: 14) {
+                            if item.document.kind == .folder {
+                                Image(systemName: "folder.fill").font(.title).foregroundStyle(LibraryPalette.pine).frame(width: 44)
+                            } else { entry.jacket.frame(width: 44) }
+                            fileLabel(item, entry: entry)
+                            Spacer(minLength: 0)
+                        }.contentShape(Rectangle())
                     }
-                    more(item)
+                    if searching {
+                        let path = index.tree.breadcrumb(item.document.parentId, rootName: model.rootTitle)
+                        Button { locate(item) } label: {
+                            Label(path, systemImage: "folder").font(.system(size: 13))
+                                .multilineTextAlignment(.leading).foregroundStyle(LibraryPalette.pine)
+                                .padding(.vertical, 5).contentShape(Rectangle())
+                        }
+                        .disabled(index.tree.root(of: item.document.parentId) == nil)
+                        .padding(.leading, 58)
+                        .help("在文件夹中显示").accessibilityHint("在文件夹中显示")
+                    }
                 }
-                .padding(14).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))
-                .overlay { marker(item.id) }.shelfHighlight(radius: 12)
-                .contextMenu { actions(item) }.draggable(item.id)
-                .id(anchor(item.id))
+                more(item)
             }
+            .padding(14).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { marker(item.id) }.shelfHighlight(radius: 12)
+            .contextMenu { actions(item) }.draggable(item.id)
+            .id(anchor(item.id))
         }
     }
 
-    private func fileLabel(_ item: ShelfItem) -> some View {
+    private func fileLabel(_ item: ShelfItem, entry: ShelfEntryAction) -> some View {
         let hit = listing.excerpts[item.id]
         let folder = item.document.kind == .folder
         let kind = folder ? "文件夹" : item.document.kind.isBookFile ? item.document.kind.formatLabel : "笔记"
@@ -365,6 +369,7 @@ struct FolderBrowser<Actions: View>: View {
             if !byline.isEmpty {
                 highlighted(byline).font(.system(size: 13)).lineLimit(1).foregroundStyle(LibraryPalette.muted)
             }
+            entry.noteLabel
             if let hit, !hit.excerpt.isEmpty && !folder {
                 highlighted(hit.excerpt).font(.callout).foregroundStyle(LibraryPalette.muted).lineLimit(2)
             }

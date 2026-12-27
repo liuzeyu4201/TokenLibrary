@@ -259,6 +259,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     @FocusState private var focused: Bool
     @State private var downloads: Set<String> = []
     @State private var locatedID: String?
+    @State private var expandedBook: String?
     @State private var creatingFolder = false
     @State private var noteFolder: String?
     @State private var noteAction: NotebookAction?
@@ -314,12 +315,17 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                                           open: { open($0) }, visit: visit, locate: locate,
                                           actions: { bookMenu($0) })
                         } else {
-                            ScrollView {
-                                content(small: small, width: width - 2 * inset)
-                                    .padding(.horizontal, inset)
-                                    .padding(.bottom, 36)
+                            ScrollViewReader { reader in
+                                ScrollView {
+                                    content(small: small, width: width - 2 * inset)
+                                        .padding(.horizontal, inset)
+                                        .padding(.bottom, 36)
+                                }
+                                .scrollIndicators(.never)
+                                .onChange(of: expandedBook) { _, id in
+                                    if let id { BookOutlineAnchor(id: id).reveal(in: reader, reduced: reduced) }
+                                }
                             }
-                            .scrollIndicators(.never)
                         }
                     }
                     .id(sectionID)
@@ -351,6 +357,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             revision = current
             if case .topic(let id) = filter, !snapshot.topics.contains(where: { $0.id == id }) { filter = .all }
         }
+        .onChange(of: sectionID) { expandedBook = nil }
         .onChange(of: people.unlocked) { if !people.unlocked { peopleQuery = ""; people.selected = nil } }
         .onChange(of: active) { if !active { focused = false } }
         #if os(macOS)
@@ -473,11 +480,17 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             details = item
         } else if item.document.kind == .folder {
             if model.openFolder(item.document) { navigate(.folders) }
-        } else if hasQuery && !justImported {
-            model.selectLibraryRow(item.id)
         } else {
-            model.selectedId = item.id
-            if resume, item.document.kind == .pdf, let position = item.position, let hash = position.fileHash {
+            if hasQuery && !justImported {
+                model.selectLibraryRow(item.id)
+                if model.isSelectedPDFSearchResult(item.id) { return }
+            } else {
+                model.selectedId = item.id
+            }
+            // The stack and resume banner both advertise the latest verified
+            // page, which may differ from this device's default reading page.
+            if item.document.kind == .pdf, resume || index.notebook.attached[item.id] != nil,
+               let position = item.position, let hash = position.fileHash {
                 model.requestPDFPage(position.pageIndex, document: item.document, verifiedHash: hash)
             }
         }
@@ -704,6 +717,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     }
 
     private func choose(_ value: ShelfFilter) {
+        expandedBook = nil
         filter = value
         custom = nil
         filtered = nil
@@ -804,10 +818,9 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 else if items.isEmpty {
                     if custom != nil || filter != .all { emptyShelf }
                 } else if listMode || filter == .archived || filter == .inbox {
-                    LazyVStack(spacing: 10) {
-                        ForEach(items) { item in
-                            line(item).printEntrance(items.prefix(5).firstIndex { $0.id == item.id })
-                        }
+                    BookGrid(items: items, index: index, model: model, width: width, columns: 1,
+                             spacing: 10, expanded: $expandedBook, open: { open($0) }, actions: bookMenu) { entry in
+                        line(entry).printEntrance(items.prefix(5).firstIndex { $0.id == entry.item.id })
                     }
                 } else {
                     grid(items, small: small, width: width)
@@ -856,42 +869,41 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     private func grid(_ items: [ShelfItem], small: Bool, width: CGFloat) -> some View {
         let count = max(2, Int((width + (small ? 17 : 26)) / (small ? 111 : 150)))
         let gap: CGFloat = small ? 17 : 26
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: count),
-                         spacing: small ? 19 : 30) {
-            ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 4) {
-                    Button { open(item) } label: { Jacket(item: item) }
-                        .buttonStyle(JacketButtonStyle())
-                        .accessibilityLabel("打开《\(item.title)》")
-                        .padding(.bottom, small ? 6 : 10)
-                    Button { open(item) } label: {
-                        HStack(spacing: 5) {
-                            if let color = shelfTint(item.metadata.shelfColor) { Circle().fill(color).frame(width: 7, height: 7) }
-                            Text(item.title).font(.system(size: small ? 14 : 16, weight: .semibold)).lineLimit(1)
-                        }.contentShape(Rectangle())
-                    }.help("打开《\(item.title)》")
-                    HStack(spacing: 3) {
-                        if item.document.kind.isBookFile && !item.available {
-                            Image(systemName: downloads.contains(item.id) ? "arrow.down" : "icloud")
-                                .accessibilityLabel("尚未下载")
-                        }
-                        Text(item.byline).lineLimit(1)
-                        Spacer(minLength: 0)
-                        more(item)
-                    }.font(.system(size: small ? 12 : 13)).foregroundStyle(LibraryPalette.muted)
-                }
-                .contextMenu { bookMenu(item) }.draggable(item.id)
-                // Keep the animated set stable as the window gains or loses columns.
-                .printEntrance(items.prefix(6).firstIndex { $0.id == item.id }.map { $0 + 1 }, hinge: true)
+        return BookGrid(items: items, index: index, model: model, width: width, columns: count, gap: gap,
+                        spacing: small ? 19 : 30, expanded: $expandedBook, open: { open($0) }, actions: bookMenu) { entry in
+            let item = entry.item
+            VStack(alignment: .leading, spacing: 4) {
+                entry.cover
+                    .padding(.bottom, small ? 6 : 10)
+                Button(action: entry.activate) {
+                    HStack(spacing: 5) {
+                        if let color = shelfTint(item.metadata.shelfColor) { Circle().fill(color).frame(width: 7, height: 7) }
+                        Text(item.title).font(.system(size: small ? 14 : 16, weight: .semibold)).lineLimit(1)
+                    }.contentShape(Rectangle())
+                }.accessibilityLabel(entry.label).help(entry.label)
+                HStack(spacing: 3) {
+                    if item.document.kind.isBookFile && !item.available {
+                        Image(systemName: downloads.contains(item.id) ? "arrow.down" : "icloud")
+                            .accessibilityLabel("尚未下载")
+                    }
+                    Text(item.byline).lineLimit(1)
+                    Spacer(minLength: 0)
+                    more(item)
+                }.font(.system(size: small ? 12 : 13)).foregroundStyle(LibraryPalette.muted)
+                entry.disclosure
             }
+            .contextMenu { bookMenu(item) }.draggable(item.id)
+            // Keep the animated set stable as the window gains or loses columns.
+            .printEntrance(items.prefix(6).firstIndex { $0.id == item.id }.map { $0 + 1 }, hinge: true)
         }
     }
 
-    private func line(_ item: ShelfItem) -> some View {
-        HStack(spacing: 14) {
-            Button { open(item) } label: {
+    private func line(_ entry: ShelfEntryAction) -> some View {
+        let item = entry.item
+        return HStack(spacing: 14) {
+            Button(action: entry.activate) {
                 HStack(spacing: 14) {
-                    if item.document.kind.isBookFile { Jacket(item: item).frame(width: 44) }
+                    if item.document.kind.isBookFile { entry.jacket.frame(width: 44) }
                     else { Image(systemName: item.document.isCatalogTopic ? "square.stack" : "doc.text")
                         .font(.title2).frame(width: 36).foregroundStyle(LibraryPalette.pine) }
                     VStack(alignment: .leading, spacing: 6) {
@@ -899,6 +911,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                         Text(item.document.kind.isBookFile ? [item.byline, item.position?.summary].compactMap { $0 }.joined(separator: " · ") :
                                 (item.document.isCatalogTopic ? "已归档专题" : index.tree.breadcrumb(item.document.parentId, rootName: model.rootTitle)))
                             .font(.callout).lineLimit(1).foregroundStyle(LibraryPalette.muted)
+                        entry.noteLabel
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())

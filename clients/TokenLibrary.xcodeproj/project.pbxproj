@@ -21,6 +21,7 @@
 		BC0000000000000000000058 /* EPUBReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000058; };
 		BC0000000000000000000072 /* EPUBText.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000072; };
 		BC0000000000000000000074 /* ReadingNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000074; };
+		BC0000000000000000000075 /* BookStack.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000075; };
 		BC0000000000000000000073 /* EPUBMarkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000073; };
 		BC0000000000000000000070 /* ExternalSourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000070; };
 		BC0000000000000000000071 /* ExternalSourceSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000071; };
@@ -38,6 +39,7 @@
 		BD0000000000000000000058 /* EPUBReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000058; };
 		BD0000000000000000000072 /* EPUBText.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000072; };
 		BD0000000000000000000074 /* ReadingNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000074; };
+		BD0000000000000000000075 /* BookStack.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000075; };
 		BD0000000000000000000073 /* EPUBMarkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000073; };
 		BD0000000000000000000070 /* ExternalSourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000070; };
 		BD0000000000000000000071 /* ExternalSourceSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000071; };
@@ -81,6 +83,7 @@
 		AA0000000000000000000058 /* EPUBReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBReader.swift; sourceTree = "<group>"; };
 		AA0000000000000000000072 /* EPUBText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBText.swift; sourceTree = "<group>"; };
 		AA0000000000000000000074 /* ReadingNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingNotes.swift; sourceTree = "<group>"; };
+		AA0000000000000000000075 /* BookStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookStack.swift; sourceTree = "<group>"; };
 		AA0000000000000000000073 /* EPUBMarkViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBMarkViews.swift; sourceTree = "<group>"; };
 		AA0000000000000000000070 /* ExternalSourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalSourcesView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000071 /* ExternalSourceSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalSourceSheets.swift; sourceTree = "<group>"; };
@@ -175,6 +178,7 @@
 				AA0000000000000000000058 /* EPUBReader.swift */,
 				AA0000000000000000000072 /* EPUBText.swift */,
 				AA0000000000000000000074 /* ReadingNotes.swift */,
+				AA0000000000000000000075 /* BookStack.swift */,
 				AA0000000000000000000073 /* EPUBMarkViews.swift */,
 				AA0000000000000000000070 /* ExternalSourcesView.swift */,
 				AA0000000000000000000071 /* ExternalSourceSheets.swift */,
@@ -314,6 +318,7 @@
 				BC0000000000000000000058 /* EPUBReader.swift in Sources */,
 				BC0000000000000000000072 /* EPUBText.swift in Sources */,
 				BC0000000000000000000074 /* ReadingNotes.swift in Sources */,
+				BC0000000000000000000075 /* BookStack.swift in Sources */,
 				BC0000000000000000000073 /* EPUBMarkViews.swift in Sources */,
 				BC0000000000000000000070 /* ExternalSourcesView.swift in Sources */,
 				BC0000000000000000000071 /* ExternalSourceSheets.swift in Sources */,
@@ -346,6 +351,7 @@
 				BD0000000000000000000058 /* EPUBReader.swift in Sources */,
 				BD0000000000000000000072 /* EPUBText.swift in Sources */,
 				BD0000000000000000000074 /* ReadingNotes.swift in Sources */,
+				BD0000000000000000000075 /* BookStack.swift in Sources */,
 				BD0000000000000000000073 /* EPUBMarkViews.swift in Sources */,
 				BD0000000000000000000070 /* ExternalSourcesView.swift in Sources */,
 				BD0000000000000000000071 /* ExternalSourceSheets.swift in Sources */,

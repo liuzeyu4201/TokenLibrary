@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Markdown
 
 /// Logical containment is independent of excerpts, relatedIDs and the file tree.
 /// A nil home is a legacy file. Only an explicit move adopts it into a notebook.
@@ -77,6 +78,28 @@ public struct NotebookIndex: Sendable {
 }
 
 extension DocumentStore {
+    /// Read just the beginning of a visible note. Shelf snapshots omit Markdown
+    /// bodies, and the first heading usually repeats the note's title.
+    public func notePreview(id: String) throws -> String? {
+        let prefix = try db.read { db in
+            try String.fetchOne(db, sql: """
+                SELECT substr(markdown, 1, 512) FROM working_documents
+                WHERE id = ? AND kind = 'md' AND state = 'active'
+                """, arguments: [id])
+        }
+        guard let prefix, !prefix.isEmpty else { return nil }
+        var stack: [any Markup] = [Document(parsing: prefix)]
+        while let block = stack.popLast() {
+            if let paragraph = block as? Paragraph {
+                let text = paragraph.plainText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                if !text.isEmpty { return text }
+            } else {
+                stack.append(contentsOf: block.children.reversed())
+            }
+        }
+        return nil
+    }
+
     public func noteRoot(for id: String) throws -> String {
         try db.read { try noteRoot(for: id, db: $0) }
     }

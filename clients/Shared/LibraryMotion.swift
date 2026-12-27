@@ -20,14 +20,19 @@ enum LibraryMotion {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var shelfEntrance = true
+}
+
 private struct PrintEntrance: ViewModifier {
+    @Environment(\.shelfEntrance) private var entrance
     let index: Int
     let hinge: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var appeared = false
 
     func body(content: Content) -> some View {
-        let ready = reduced || appeared
+        let ready = reduced || !entrance || appeared
         content
             .rotation3DEffect(.degrees(hinge && !ready ? -36 : 0), axis: (0, 1, 0), anchor: .leading, perspective: 0.38)
             .offset(y: ready ? 0 : (hinge ? 28 : 16))
@@ -139,8 +144,12 @@ struct JacketButtonStyle: ButtonStyle {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
                 }
+                // The travelling highlight extends beyond the jacket. Keep both
+                // touch and VoiceOver targets inside this book's own bounds.
+                .contentShape([.interaction, .accessibility], Rectangle())
                 .shadow(color: .black.opacity(raised ? 0.18 : 0), radius: raised ? 10 : 0, y: raised ? 9 : 0)
                 .rotation3DEffect(.degrees(raised ? -13 : 0), axis: (0, 1, 0), anchor: .leading, perspective: 0.48)
                 .offset(y: raised ? -7 : 0)

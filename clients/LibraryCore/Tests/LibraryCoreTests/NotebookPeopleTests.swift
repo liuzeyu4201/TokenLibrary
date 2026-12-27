@@ -53,6 +53,17 @@ final class NotebookPeopleTests: XCTestCase, @unchecked Sendable {
         try store.trash(id: c.id)
         XCTAssertEqual(try NotebookIndex(store.listDocuments()).homes[note.id], .unfiled)
     }
+    func testNotePreviewOmitsHeadingAndLinkTargetAndReadsActiveNotesOnly() throws {
+        let store = try DocumentStore(directory: root())
+        let source = try book("A.pdf", store: store)
+        let note = try store.createNotebookItem(title: "回访", home: .book(source.id), rootID: "root")
+        XCTAssertNil(try store.notePreview(id: note.id))
+        _ = try store.updateMarkdown(id: note.id, markdown: "# 回访\n\n- 去[河边](tokenlibrary://document/test)走走\n\n下一段")
+        XCTAssertEqual(try store.notePreview(id: note.id), "去河边走走")
+        try store.trash(id: note.id)
+        XCTAssertNil(try store.notePreview(id: note.id))
+    }
+
     func testBookIsACollectionAndExcerptProvenanceIsIndependent() throws {
         let store = try DocumentStore(directory: root())
         let a = try book("A.pdf", store: store), b = try book("B.pdf", store: store)
