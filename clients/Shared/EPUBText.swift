@@ -33,12 +33,18 @@ extension EPUBMark.Color {
 
 enum EPUBTextAction: CaseIterable {
     case highlight, comment, excerpt
+    #if os(macOS)
+    case link
+    #endif
 
     var title: String {
         switch self {
         case .highlight: "高亮"
         case .comment: "添加批注"
         case .excerpt: "摘录到笔记"
+        #if os(macOS)
+        case .link: "插入原文链接"
+        #endif
         }
     }
     var icon: String {
@@ -46,6 +52,9 @@ enum EPUBTextAction: CaseIterable {
         case .highlight: "highlighter"
         case .comment: "text.bubble"
         case .excerpt: "square.and.pencil"
+        #if os(macOS)
+        case .link: "link"
+        #endif
         }
     }
 }
@@ -67,6 +76,7 @@ struct EPUBText: ViewRepresentable {
     let marks: [(EPUBMark, NSRange)]
     let action: (EPUBTextAction, NSRange) -> Void
     let openMark: (String) -> Void
+    var linkedRange: NSRange?
     #if os(macOS)
     var selectionChanged: (EPUBTextView, NSRange) -> Void = { _, _ in }
     #endif
@@ -87,6 +97,9 @@ struct EPUBText: ViewRepresentable {
                 result.addAttributes([.underlineStyle: NSUnderlineStyle.single.rawValue,
                                       .underlineColor: night ? color : BookColor(ink).withAlphaComponent(0.7)], range: range)
             }
+        }
+        if let linkedRange {
+            result.addAttribute(.backgroundColor, value: BookColor.systemTeal.withAlphaComponent(0.42), range: linkedRange)
         }
         return result
     }
@@ -219,6 +232,7 @@ private extension EPUBTextAction {
         case .highlight: "高亮整段"
         case .comment: "给这段添加批注"
         case .excerpt: "摘录并写随书笔记"
+        case .link: "链接这段到分屏笔记"
         }
     }
 }

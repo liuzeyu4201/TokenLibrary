@@ -111,12 +111,16 @@ final class AppModel: ObservableObject {
         didSet { shelfRevision &+= 1 }
     }
     @Published var libraryInventory:LegacyLibraryInventory?
-    @Published var epubPreview: CatalogExcerpt?
+    @Published var epubRequest: EPUBSourceRequest?
+    var epubPreview: CatalogExcerpt? {
+        if case .excerpt(let excerpt) = epubRequest?.target { return excerpt }
+        return nil
+    }
     @Published var sourceReturnContext:SourceReturnContext?
     @Published var selectedId: String? {
         didSet {
             if oldValue != selectedId { openRun = UUID(); openProgress = nil; openDownloadError = nil }
-            if epubPreview?.sourceID != selectedId { epubPreview = nil }
+            if epubRequest?.sourceID != selectedId { epubRequest = nil }
             if sourceReturnContext?.sourceID != selectedId { sourceReturnContext=nil }
             selectedPage=nil;pdfNavigationRequest=nil
             navigationSearch=""
@@ -320,10 +324,10 @@ final class AppModel: ObservableObject {
     /// sync wait until the keystrokes pause, so each character does not rebuild
     /// the whole library on the main thread.
     private var editorSyncTask: Task<Void, Never>?
-    func noteEditorAutosave() {
+    func noteEditorAutosave(documentID: String? = nil) {
         editorSyncTask?.cancel()
         let editedStore = store
-        let editedID = selectedId
+        let editedID = documentID ?? selectedId
         editorSyncTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
@@ -403,7 +407,7 @@ final class AppModel: ObservableObject {
     func openEPUBSource(_ source: LibraryDocument, excerpt: CatalogExcerpt) {
         guard source.kind == .epub, excerpt.sourceID == source.id, excerpt.epub != nil else { return }
         openSource(source, page: nil, hash: nil)
-        epubPreview = excerpt
+        epubRequest = EPUBSourceRequest(sourceID: source.id, target: .excerpt(excerpt))
     }
     func openSource(_ document:LibraryDocument,page:Int?,hash:String?) {
         let origin=selected?.kind == .md && selectedId != document.id ? selectedId : nil
@@ -447,28 +451,52 @@ final class AppModel: ObservableObject {
             return true
         } catch { reportLocal("保存阅读位置",error:error);return false }
     }
-    func openDocumentLink(_ url: URL) {
+    func openDocumentLink(_ url: URL) { openDocumentLink(url, from: selected) }
+
+    func openDocumentLink(_ url: URL, from note: LibraryDocument?) {
         if url.scheme == "tokenlibrary", url.host == "document" {
             let id = url.pathComponents.last ?? ""
             guard let document = documents.first(where: { $0.id == id && $0.state == "active" }) else {
                 reportLocal("打开来源",message:"来源资料已删除或尚未同步。笔记中的摘录仍保留。"); return
             }
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            if document.kind == .epub, let ref = items.first(where: { $0.name == "excerpt" })?.value,
-               let excerpt = selected?.catalog.excerpts.first(where: { $0.id == ref && $0.sourceID == id }) {
-                openEPUBSource(document, excerpt: excerpt)
-                return
+            if document.kind == .epub {
+                let target: EPUBSourceRequest.Target?
+                if let item = items.first(where: { $0.name == "passage" }) {
+                    guard let passage = item.value.flatMap(EPUBPassage.init) else {
+                        reportLocal("打开来源", message: "原文链接不完整，未跳转。")
+                        return
+                    }
+                    target = .passage(passage)
+                } else if let ref = items.first(where: { $0.name == "excerpt" })?.value {
+                    guard let excerpt = note?.catalog.excerpts.first(where: { $0.id == ref && $0.sourceID == id && $0.epub != nil }) else {
+                        reportLocal("打开来源", message: "笔记中找不到这条摘录的位置。")
+                        return
+                    }
+                    target = .excerpt(excerpt)
+                } else { target = nil }
+                if let target {
+                    if selectedId != id { openSource(document, page: nil, hash: nil) }
+                    epubRequest = EPUBSourceRequest(sourceID: id, target: target)
+                    return
+                }
             }
-            let page = items.first(where: { $0.name == "page" })?.value.flatMap(Int.init).map { max(0, $0 - 1) }
+            let page = items.first(where: { $0.name == "page" })?.value.flatMap(Int.init).map { max(1, $0) - 1 }
             var hash=items.first(where: { $0.name == "hash" })?.value
-            if hash == nil,let selected {
-                let hashes=Set(selected.catalog.excerpts.filter { $0.sourceID == id && $0.pageIndex == page }.compactMap(\.fileHash))
+            if hash == nil,let note {
+                let hashes=Set(note.catalog.excerpts.filter { $0.sourceID == id && $0.pageIndex == page }.compactMap(\.fileHash))
                 if hashes.count == 1 { hash=hashes.first }
                 else if hashes.count > 1 {
                     openDocument(document);banner="这条来源链接对应多个原文件版本，请在资料详情中选择具体摘录后定位。";return
                 }
             }
-            openSource(document,page:page,hash:hash)
+            if selectedId == id, document.kind == .pdf, let page, let hash {
+                guard document.catalog.originalFileHash.map({ $0 == hash }) ?? true else {
+                    reportLocal("打开来源", message: "原文件已经变化，未跳转旧页码。")
+                    return
+                }
+                requestPDFPage(page, document: document, verifiedHash: hash)
+            } else { openSource(document,page:page,hash:hash) }
         } else if ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
             #if canImport(UIKit)
             UIApplication.shared.open(url)
@@ -1900,6 +1928,14 @@ struct LibraryView: View {
         model.selectedId = nil
     }
 
+    private var usesBookWorkspace: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     @ViewBuilder
     private func readingSurface(_ document: LibraryDocument) -> some View {
         let needsFile = model.documentNeedsLocalFile(document)
@@ -1924,11 +1960,17 @@ struct LibraryView: View {
                     }
                 }
                 .padding(24)
-            } else if document.kind == .epub {
-                EPUBReader(document: document, model: model, store: model.store)
-                    .id(document.originalBlobID)
-            } else if document.kind == .pdf {
-                PDFReaderView(documentId: document.id, model: model, store: model.store)
+            } else if document.kind.isBookFile {
+                #if os(macOS)
+                BookWorkspace(book: document, model: model, store: model.store, close: closeReading)
+                #else
+                if document.kind == .epub {
+                    EPUBReader(document: document, model: model, store: model.store)
+                        .id(document.originalBlobID)
+                } else {
+                    PDFReaderView(documentId: document.id, model: model, store: model.store)
+                }
+                #endif
             } else {
                 EditorScreen(docId: document.id, model: model, store: model.store)
             }
@@ -1945,20 +1987,24 @@ struct LibraryView: View {
                     PeopleHintButton(document: document) { (try? model.store.loadDocument(id: document.id)?.markdown) ?? document.markdown }
                 }
             }
+            #if os(iOS)
             if document.kind.isBookFile {
                 ToolbarItem(placement: .primaryAction) {
                     Button { notesBook = document } label: { Label("随书笔记", systemImage: "square.and.pencil") }.help("随书笔记")
                 }
             }
-            ToolbarItem(placement: .cancellationAction) {
-                Button(action: closeReading) {
-                    if shelfWidth == .compact {
-                        InkGlyph(name: "chevron.left").frame(width: 18, height: 18)
-                    } else {
-                        Label("返回", systemImage: "chevron.left")
+            #endif
+            if !document.kind.isBookFile || needsFile || !usesBookWorkspace {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: closeReading) {
+                        if shelfWidth == .compact {
+                            InkGlyph(name: "chevron.left").frame(width: 18, height: 18)
+                        } else {
+                            Label("返回", systemImage: "chevron.left")
+                        }
                     }
+                    .accessibilityLabel("返回资料库")
                 }
-                .accessibilityLabel("返回资料库")
             }
         }
     }
@@ -2273,6 +2319,9 @@ struct PDFReaderView: View {
                     .toolbar { readerToolbar(document) }
                     #if os(macOS)
                     .focusedSceneValue(\.pdfReader, readerActions)
+                    .preference(key: ReadingLinkKey.self, value: fileHash.flatMap {
+                        ReadingLink(bookID: documentId, title: document.catalogTitle, page: pageNumber, hash: $0)
+                    })
                     #endif
                     .alert("添加批注",isPresented:$commentPresented) {
                         TextField("写下你的想法",text:$commentDraft)

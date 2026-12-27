@@ -51,7 +51,7 @@ final class EPUBTextTests: XCTestCase {
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
             timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         let menu = try XCTUnwrap(view.menu(for: event))
-        XCTAssertEqual(menu.items.prefix(3).map(\.title), ["高亮", "添加批注", "摘录到笔记"])
+        XCTAssertEqual(menu.items.prefix(4).map(\.title), ["高亮", "添加批注", "摘录到笔记", "插入原文链接"])
         menu.performActionForItem(at: 0)
         XCTAssertEqual(actions, [.highlight])
         XCTAssertEqual(view.selectedRange().length, 0)

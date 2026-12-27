@@ -143,3 +143,8 @@ audio { width:min(100%,450px); }
   @keyframes reveal-tools { from { opacity:0; transform:translateY(-5px); } }
   @keyframes reveal-page { from { opacity:.35; transform:translateY(6px); } }
 }
+
+:is(.milkdown .ProseMirror, #preview) a[href^="tokenlibrary://document/"] {
+  color:var(--accent); text-decoration:underline; text-underline-offset:3px;
+  text-decoration-thickness:1px; cursor:pointer; overflow-wrap:anywhere;
+}

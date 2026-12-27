@@ -2,6 +2,7 @@ import { Crepe } from '@milkdown/crepe';
 import { insert } from '@milkdown/kit/utils';
 import { editorViewCtx, parserCtx } from '@milkdown/kit/core';
 import { Slice } from '@milkdown/kit/prose/model';
+import { Selection, TextSelection } from '@milkdown/kit/prose/state';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { configureImageDescriptions, installImageDescriptions, prepareReadImageDescriptions } from './images.js';
 import { updateSourceValue } from './source-selection.js';
@@ -281,7 +282,7 @@ window.addEventListener('pagehide', flushRichChanges);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushRichChanges(); });
 window.tlSetMarkdown = value => {
   if (typeof value !== 'string') return;
-  if (value !== markdown) sourceTabExitArmed = false;
+  if (value !== markdown) { sourceTabExitArmed = false; bookLinkCaret = false; }
   if (sourceComposing) { deferredSourceRefresh={value};return; }
   markdown = value; editBase = value;
   updateSourceValue(source,value);
@@ -362,6 +363,42 @@ function insertMarkdown(value, block = false) {
     crepe.editor.action(ctx => ctx.get(editorViewCtx).focus());
   }
 }
+// The native reading pane can take focus while the note keeps its caret.
+// Until a caret is placed, add a paragraph after the note (never inside its title).
+let bookLinkCaret = false;
+rich.addEventListener('focusin', () => { bookLinkCaret = true; });
+source.addEventListener('focus', () => { bookLinkCaret = true; });
+window.tlInsertBookLink = (label, href) => {
+  if (readOnly || sourceComposing || !ready || !/^tokenlibrary:\/\/document\/[a-z0-9-]+\?[^#\s]+$/i.test(href)) return false;
+  label = label.replace(/\s+/g, ' ').trim();
+  if (!label) return false;
+  if (mode === 'read') { switchMode('edit'); bookLinkCaret = false; }
+  if (mode === 'source') {
+    const end = bookLinkCaret ? source.selectionEnd : source.value.length;
+    const prefix = !bookLinkCaret && end > 0 && !source.value.endsWith('\n\n') ? '\n\n' : '';
+    source.setSelectionRange(end, end);
+    insertMarkdown(prefix + '[' + label.replace(/[\\[\]*_~'"\x60<>]/g, '\\$&') + '](' + href + ')');
+    return true;
+  }
+  return crepe.editor.action(ctx => {
+    const view = ctx.get(editorViewCtx), { state } = view;
+    if (view.composing) return false;
+    const link = linkSchema.type(ctx).create({href});
+    const text = state.schema.text(label, [link]);
+    const tr = closeHistory(state.tr);
+    if (bookLinkCaret && state.selection instanceof TextSelection) {
+      if (!state.selection.$to.parent.type.allowsMarkType(link.type)) return false;
+      tr.setSelection(TextSelection.create(tr.doc, state.selection.to)).replaceSelectionWith(text, false);
+    } else {
+      tr.insert(tr.doc.content.size, state.schema.nodes.paragraph.create(null, text));
+      tr.setSelection(Selection.atEnd(tr.doc));
+    }
+    view.dispatch(tr.removeStoredMark(link.type).scrollIntoView());
+    view.focus();
+    flushRichChanges();
+    return true;
+  });
+};
 source.addEventListener('compositionstart', () => { sourceTabExitArmed=false;sourceComposing=true;refreshSaveStatus(); });
 source.addEventListener('compositionend', () => {
   sourceComposing=false;

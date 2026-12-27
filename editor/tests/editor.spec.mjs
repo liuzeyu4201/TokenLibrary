@@ -852,3 +852,44 @@ test('reduced motion keeps the reading pane and toolbar still',async ({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(page.locator('#preview')).toHaveCSS('animation-name',/reveal-page/);
 });
+
+test('book links append to untouched notes and navigate in rich and reading mode', async ({page}) => {
+  await load(page, '# 读书笔记\n\n已有内容');
+  const url='tokenlibrary://document/book-1?passage=v1.0.2.3.6.'+'b'.repeat(64)+'.'+'c'.repeat(64);
+  await page.evaluate(() => {
+    window.visits = [];
+    window.webkit = {messageHandlers:{tlOpenLink:{postMessage:url=>window.visits.push(url)}}};
+  });
+  expect(await page.evaluate(url=>window.tlInsertBookLink('河流 · 这段[原文]',url),url)).toBe(true);
+  const saved = await page.evaluate(()=>window.tlGetMarkdown());
+  expect(saved).toContain('已有内容\n\n[');
+  expect(saved).toContain(url);
+  await expect(page.locator('.ProseMirror h1')).toHaveText('读书笔记');
+  await page.locator('.ProseMirror a').click();
+  await page.getByRole('radio', {name:'阅读'}).check();
+  await page.locator('#preview a').click();
+  expect(await page.evaluate(()=>window.visits)).toEqual([url,url]);
+  await page.evaluate(()=>window.tlSetReadOnly(true));
+  expect(await page.evaluate(url=>window.tlInsertBookLink('不应该写入',url),url)).toBe(false);
+  expect(await page.evaluate(()=>window.tlGetMarkdown())).toBe(saved);
+});
+
+test('inserting a reading link at the caret preserves adjacent typing and source', async ({page}) => {
+  await load(page, '前后');
+  const url='tokenlibrary://document/book-1?page=4&hash=abc';
+  const rich=page.locator('.ProseMirror');
+  await rich.focus();
+  await rich.evaluate(node => window.getSelection().collapse(node.querySelector('p').firstChild, 1));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect.poll(()=>page.evaluate(()=>window.getSelection().anchorOffset)).toBe(1);
+  expect(await page.evaluate(url=>window.tlInsertBookLink('第 4 页',url),url)).toBe(true);
+  await page.keyboard.type('!');
+  await expect(rich).toHaveText('前第 4 页!后');
+  await expect(rich.locator('a')).toHaveText('第 4 页');
+  await page.getByRole('radio',{name:'源码'}).check();
+  const source=page.locator('#source');
+  await source.focus();
+  await source.evaluate(node=>node.setSelectionRange(1,1));
+  expect(await page.evaluate(url=>window.tlInsertBookLink('第[4]页',url),url)).toBe(true);
+  expect(await source.inputValue()).toContain('前[第\\[4\\]页]('+url+')');
+});

@@ -8,6 +8,26 @@ import AppKit
 
 @MainActor final class EditorBridgeHandle {
     weak var coordinator: EditorWebContent.Coordinator?
+    #if os(macOS)
+    private var pendingLinks: [ReadingLink] = []
+    func insert(_ link: ReadingLink) {
+        pendingLinks.append(link)
+        insertPendingLinks()
+    }
+    func insertPendingLinks() {
+        guard let coordinator, coordinator.ready, let view = coordinator.webView else { return }
+        let links = pendingLinks
+        pendingLinks.removeAll()
+        for link in links {
+            view.callAsyncJavaScript("return window.tlInsertBookLink(label, href);",
+                arguments: ["label": link.label, "href": link.url.absoluteString], in: nil, in: .page) { [weak coordinator] result in
+                guard let coordinator, coordinator.ready else { return }
+                if case .success(let inserted as Bool) = result, inserted { return }
+                coordinator.onError("未能插入原文链接。请在可编辑的正文中放置光标后重试。")
+            }
+        }
+    }
+    #endif
     func flush(_ completion: @escaping (Bool) -> Void) {
         guard let coordinator else { completion(false);return }
         coordinator.flush(completion)
@@ -187,6 +207,11 @@ struct EditorWebView: View {
                         .accessibilityIdentifier("editor-load-error")
                 }
             }
+            #if os(macOS)
+            .onChange(of: host.phase) { _, phase in
+                if phase == .ready { handle.insertPendingLinks() }
+            }
+            #endif
     }
 }
 

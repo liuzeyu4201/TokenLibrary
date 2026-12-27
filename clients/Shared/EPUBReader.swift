@@ -46,8 +46,11 @@ private struct EPUBIllustration: View {
 
 struct EPUBReader: View {
     let document: LibraryDocument
-    let model: AppModel
+    @ObservedObject var model: AppModel
     let store: DocumentStore
+    #if os(macOS)
+    var insertLink: ((ReadingLink) -> Void)?
+    #endif
     @AppStorage("epub.paper") private var paper = ReadingPaper.light
     @AppStorage("epub.size") private var size = 20.0
     @AppStorage("epub.leading") private var leading = 0.64
@@ -79,6 +82,7 @@ struct EPUBReader: View {
     @State private var failure: String?
     @State private var pending: Save?
     @State private var previewingSource = false
+    @State private var linkedMark: EPUBMark?
     @State private var showingContents = false
     @State private var settings = false
     @State private var filter = ""
@@ -93,6 +97,7 @@ struct EPUBReader: View {
     private struct Selection {
         weak var view: EPUBTextView?
         let range: NSRange
+        let block: Int
     }
     #endif
 
@@ -177,7 +182,12 @@ struct EPUBReader: View {
                 }
             }
         }
-        .task { await open() }
+        .task(id: model.epubRequest?.id) { await open() }
+        .task(id: linkedMark?.id) {
+            guard linkedMark != nil else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            linkedMark = nil
+        }
         .task(id: target) { if let target, let book { await load(target, from: book) } }
         .onChange(of: block) { _, _ in remember() }
         .task(id: pending) {
@@ -306,6 +316,9 @@ struct EPUBReader: View {
                 .padding(.horizontal, 24).padding(.vertical, 34)
                 .frame(maxWidth: .infinity)
             }
+            #if os(macOS)
+            .preference(key: ReadingLinkKey.self, value: currentLink(chapter, path: path))
+            #endif
             .onChange(of: jump, initial: true) { _, new in
                 if let new { proxy.scrollTo(new.block, anchor: new.anchor) }
             }
@@ -331,10 +344,13 @@ struct EPUBReader: View {
                 editing = MarkEditor(mark: mark, isNew: false)
             }
         }
+        if let linkedMark, linkedMark.location.block == block {
+            paragraph.linkedRange = linkedMark.range(fileHash: fileHash, path: path, chapter: chapter)
+        }
         #if os(macOS)
         paragraph.selectionChanged = { view, range in
             if range.length > 0, view.window != nil, book?.sections[section].path == path {
-                selection = Selection(view: view, range: range)
+                selection = Selection(view: view, range: range, block: block)
             } else if selection?.view === view { selection = nil }
         }
         #endif
@@ -349,6 +365,13 @@ struct EPUBReader: View {
     }
 
     #if os(macOS)
+    private func currentLink(_ chapter: EPUBChapter, path: String) -> ReadingLink? {
+        guard let index = selection?.block ?? block, chapter.blocks.indices.contains(index) else { return nil }
+        let range = selection?.range ?? NSRange(location: 0, length: chapter.blocks[index].text.utf16.count)
+        guard let mark = EPUBMark(fileHash: fileHash, path: path, block: index, chapter: chapter, selection: range) else { return nil }
+        return ReadingLink(bookID: document.id, title: chapterTitle, section: section, mark: mark)
+    }
+
     private func selectionBar(_ selected: Selection) -> some View {
         HStack(spacing: 14) {
             ForEach(EPUBTextAction.allCases, id: \.self) { action in
@@ -356,9 +379,13 @@ struct EPUBReader: View {
                     selection = nil
                     selected.view?.performAction(action, range: selected.range)
                 } label: {
-                    Label(action.title, systemImage: action.icon).frame(minHeight: 32).contentShape(Rectangle())
+                    ViewThatFits(in: .horizontal) {
+                        Label(action.title, systemImage: action.icon).fixedSize()
+                        Image(systemName: action.icon).accessibilityLabel(action.title)
+                    }.frame(minHeight: 32).contentShape(Rectangle())
                 }
-                .keyboardShortcut(action == .highlight ? "h" : action == .comment ? "m" : "e", modifiers: [.command, .shift])
+                .help(action.title)
+                .keyboardShortcut(action == .highlight ? "h" : action == .comment ? "m" : action == .link ? "l" : "e", modifiers: [.command, .shift])
             }
             Divider().frame(height: 16)
             Button {
@@ -436,7 +463,11 @@ struct EPUBReader: View {
     }
 
     private func open() async {
-        guard book == nil else { return }
+        let request = model.epubRequest
+        if let book {
+            if let request { _ = await follow(request, in: book, initial: false) }
+            return
+        }
         do {
             guard let path = document.originalPath else { throw TransferError.missingFile }
             let (volume, hash) = try await Task.detached(priority: .userInitiated) {
@@ -445,25 +476,60 @@ struct EPUBReader: View {
             }.value
             try Task.checkCancellation()
             if let expected = document.catalog.originalFileHash, expected != hash { throw TransferError.hashMismatch }
-            if let excerpt = model.epubPreview, excerpt.sourceID == document.id, let location = excerpt.epub {
-                guard excerpt.fileHash == hash, let index = volume.sections.firstIndex(where: { $0.path == location.path }),
-                      location.block >= 0 && location.block < location.blockCount else { throw TransferError.hashMismatch }
-                previewingSource = true
-                fileHash = hash
-                book = volume
-                target = Target(section: index, block: location.block)
-                return
-            }
+            fileHash = hash
+            completed = document.catalog.readingStatus == .finished
+            if let request, await follow(request, in: volume, initial: true) { return }
+            try Task.checkCancellation()
             let last = document.catalog.readingPositions.filter { $0.fileHash == hash && $0.epub != nil }
                 .max { $0.updatedAt < $1.updatedAt }
             let index = last.flatMap { position in
                 volume.sections.firstIndex { $0.path == position.epub?.path }
             } ?? 0
-            completed = document.catalog.readingStatus == .finished
-            fileHash = hash
             book = volume
             target = Target(section: index, block: last?.epub?.block ?? 0)
         } catch is CancellationError {} catch { failure = error.localizedDescription }
+    }
+
+    private func follow(_ request: EPUBSourceRequest, in volume: EPUBBook, initial: Bool) async -> Bool {
+        guard request.sourceID == document.id else { return false }
+        do {
+            let index: Int
+            switch request.target {
+            case .passage(let ref):
+                guard ref.fileHash == fileHash, volume.sections.indices.contains(ref.section) else { throw TransferError.hashMismatch }
+                index = ref.section
+            case .excerpt(let excerpt):
+                guard excerpt.fileHash == fileHash, let i = volume.sections.firstIndex(where: { $0.path == excerpt.epub?.path })
+                else { throw TransferError.hashMismatch }
+                index = i
+            }
+            let path = volume.sections[index].path
+            let data = try await volume.chapter(index)
+            try Task.checkCancellation()
+            let mark: EPUBMark?
+            switch request.target {
+            case .passage(let ref):
+                mark = ref.resolve(hash: fileHash, path: path, chapter: data)
+            case .excerpt(let excerpt):
+                guard let location = excerpt.epub, data.blocks.count == location.blockCount,
+                      data.blocks.indices.contains(location.block),
+                      let range = location.range(of: excerpt.quote, in: data.blocks[location.block].text) else { throw TransferError.hashMismatch }
+                mark = EPUBMark(fileHash: fileHash, path: path, block: location.block, chapter: data, selection: range)
+            }
+            guard let mark else { throw TransferError.hashMismatch }
+            linkedMark = mark
+            if initial {
+                previewingSource = true
+                book = volume
+                pendingMarkJump = mark
+                target = Target(section: index, block: mark.location.block)
+            } else { go(index, mark: mark) }
+            return true
+        } catch is CancellationError { return false }
+        catch {
+            notice = "无法核对原文位置，链接仍保留在笔记中"
+            return false
+        }
     }
 
     private func go(_ index: Int, fragment: String? = nil, mark: EPUBMark? = nil) {
@@ -497,12 +563,6 @@ struct EPUBReader: View {
             try Task.checkCancellation()
             guard target == destination else { return }
             var selectionRange: NSRange?
-            if previewingSource, let excerpt = model.epubPreview, let location = excerpt.epub,
-               volume.sections[destination.section].path == location.path, destination.block == location.block {
-                guard data.blocks.count == location.blockCount, data.blocks.indices.contains(location.block),
-                      let range = location.range(of: excerpt.quote, in: data.blocks[location.block].text) else { throw TransferError.hashMismatch }
-                if location.utf16Offset != nil { selectionRange = range }
-            }
             var offset = destination.fragment.flatMap { data.anchors[$0] } ?? destination.block
             if let mark = pendingMarkJump {
                 pendingMarkJump = nil
@@ -553,6 +613,10 @@ struct EPUBReader: View {
             catch { model.reportLocal("保存高亮", error: error) }
         case .comment:
             editing = MarkEditor(mark: existing ?? mark, isNew: existing == nil)
+        #if os(macOS)
+        case .link:
+            if let link = ReadingLink(bookID: document.id, title: chapterTitle, section: section, mark: mark) { insertLink?(link) }
+        #endif
         case .excerpt:
             do {
                 let note = try store.createCatalogNote(sourceID: document.id, quote: mark.quote, fileHash: fileHash,
