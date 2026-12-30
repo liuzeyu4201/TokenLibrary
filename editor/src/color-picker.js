@@ -3,17 +3,20 @@ import { isColor } from './text-color.js';
 const defaults = ['#CF394B', '#B9620B', '#13845F', '#3069D6', '#8750C3'];
 const storageKey = 'tl.textPalette';
 const trigger = document.getElementById('color-trigger');
+const indicator = document.getElementById('color-indicator');
 const panel = document.getElementById('color-panel');
+const heading = document.getElementById('color-heading');
+const options = document.getElementById('color-options');
 const swatches = document.getElementById('color-swatches');
-const clear = document.getElementById('clear-color');
+const normal = document.getElementById('default-color');
 const edit = document.getElementById('edit-palette');
 const reset = document.getElementById('reset-palette');
 const custom = document.getElementById('color-custom');
 const wheel = document.getElementById('color-wheel');
 const brightness = document.getElementById('color-value');
-const hex = document.getElementById('color-hex');
-const apply = document.getElementById('color-apply');
-let palette = defaults, draft, index = 0, current = null;
+const rich = document.getElementById('rich');
+// The first (black) button clears the mark. Only the five following slots are stored.
+let palette = defaults, index = -1, current = null, preview = null;
 let hue, saturation, value;
 
 // HSV. Angle follows the conic gradient clockwise from the right edge.
@@ -35,20 +38,26 @@ function fromHex(color) {
 }
 
 function renderSwatches() {
-  const colors = draft ?? palette;
-  for (const [i, button] of [...swatches.children].entries()) {
-    const label = '颜色 ' + (i + 1) + ' ' + colors[i];
+  normal.setAttribute('aria-pressed', String(index === -1 && current === null));
+  palette.forEach((stored, i) => {
+    const button = swatches.children[i + 1];
+    const color = i === index && preview ? preview : stored;
+    const label = '颜色 ' + (i + 1) + ' ' + color;
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.setAttribute('aria-pressed', String(draft ? index === i : colors[i] === current));
-    button.style.setProperty('--swatch', colors[i]);
-  }
-  clear.setAttribute('aria-pressed', String(current === null));
+    button.setAttribute('aria-pressed', String(index === i));
+    button.style.setProperty('--swatch', color);
+    // Light custom inks need dark paper and a dark check mark.
+    const [r,g,b] = color.slice(1).match(/../g).map(pair => {
+      const c = parseInt(pair, 16) / 255;
+      return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+    });
+    const luminance = .2126*r + .7152*g + .0722*b;
+    button.style.setProperty('--contrast', luminance > .22 ? '#0B1327' : '#FFFFFF');
+  });
 }
 
-function renderWheel(keepInput = false) {
-  const color = toHex(hue, saturation, value);
-  draft[index] = color;
+function renderWheel() {
   const angle = hue * Math.PI / 180;
   wheel.firstElementChild.style.left = (50 + 50 * Math.cos(angle) * saturation) + '%';
   wheel.firstElementChild.style.top = (50 + 50 * Math.sin(angle) * saturation) + '%';
@@ -57,17 +66,17 @@ function renderWheel(keepInput = false) {
   wheel.setAttribute('aria-valuetext', '色相 ' + Math.round(hue) + ' 度，饱和度 ' + Math.round(saturation * 100) + '%');
   brightness.value = value * 100;
   brightness.style.setProperty('--light', toHex(hue, saturation, 1));
-  custom.style.setProperty('--sample', color);
-  if (!keepInput) hex.value = color;
-  hex.removeAttribute('aria-invalid');
-  apply.disabled = false;
-  renderSwatches();
+  custom.style.setProperty('--sample', toHex(hue, saturation, value));
 }
 
 function selectSlot(i) {
   index = i;
-  [hue, saturation, value] = fromHex(draft[i]);
-  renderWheel();
+  if (!custom.hidden) {
+    // From default text the first adjustment edits the first customizable slot.
+    [hue, saturation, value] = fromHex(palette[Math.max(0, i)]);
+    renderWheel();
+  }
+  renderSwatches();
 }
 
 function place() {
@@ -81,55 +90,69 @@ function place() {
 }
 
 function customize(enabled) {
-  draft = enabled ? [...palette] : null;
-  edit.hidden = clear.hidden = enabled;
-  reset.hidden = custom.hidden = !enabled;
+  options.hidden = enabled;
+  heading.hidden = custom.hidden = !enabled;
   document.getElementById('color-title').textContent = enabled ? '编辑色板' : '文字颜色';
-  if (enabled) selectSlot(index);
-  else renderSwatches();
+  selectSlot(palette[index] === current ? index : palette.indexOf(current));
   place();
 }
 
+function clearPreview() {
+  preview = null;
+  rich.style.removeProperty('--selection-ink');
+  indicator.style.stroke = isColor(current) ? current : '';
+}
+
 export function closeColors() {
+  if (preview) clearPreview();
   panel.hidden = true;
   trigger.setAttribute('aria-expanded', 'false');
-  draft = null;
 }
 
 export function updateColor(color) {
   if (current === color) return;
   current = color;
-  document.getElementById('color-indicator').style.stroke = isColor(color) ? color : '';
-  if (!panel.hidden && !draft) renderSwatches();
+  indicator.style.stroke = isColor(color) ? color : '';
+  if (!panel.hidden && !preview && color !== palette[index]) selectSlot(palette.indexOf(color));
 }
 
 export function bindColors(setColor) {
   window.tlSetTextPalette = colors => {
-    if (Array.isArray(colors) && colors.length === 5 && colors.every(isColor)) {
+    if (Array.isArray(colors) && colors.length === defaults.length && colors.every(isColor)) {
       palette = colors.map(c => c.toUpperCase());
-      renderSwatches();
+      selectSlot(palette.indexOf(current));
     }
   };
   // The native editor uses an ephemeral WKWebView. Its host persists only
   // the five hex values. Standalone web previews use origin-local storage.
   const bridge = window.webkit?.messageHandlers?.tlTextPalette;
-  if (!bridge) {
-    try { window.tlSetTextPalette(JSON.parse(localStorage.getItem(storageKey))); }
-    catch { /* Storage can be unavailable in a private web view. */ }
+  function savePalette(colors) {
+    palette = colors;
+    if (bridge) bridge.postMessage(palette);
+    else {
+      try { localStorage.setItem(storageKey, JSON.stringify(palette)); }
+      catch { /* Keep this session's palette in memory. */ }
+    }
   }
   function choose(color) {
     closeColors();
     setColor(color);
   }
+  normal.addEventListener('click', () => choose(null));
+  document.getElementById('clear-color').addEventListener('click', () => choose(null));
   for (let i = 0; i < defaults.length; i++) {
     const button = document.createElement('button');
     button.type = 'button';
     button.addEventListener('click', () => {
-      if (draft) return selectSlot(i);
+      if (!custom.hidden) return selectSlot(i);
       index = i;
       choose(palette[i]);
     });
     swatches.append(button);
+  }
+  if (!bridge) {
+    try { window.tlSetTextPalette(JSON.parse(localStorage.getItem(storageKey))); }
+    catch { /* Storage can be unavailable in a private web view. */ }
   }
   trigger.addEventListener('mousedown', event => event.preventDefault());
   panel.addEventListener('mousedown', event => {
@@ -137,39 +160,46 @@ export function bindColors(setColor) {
   });
   trigger.addEventListener('click', event => {
     if (!panel.hidden) return closeColors();
-    if (palette.includes(current)) index = palette.indexOf(current);
     trigger.setAttribute('aria-expanded', 'true');
     panel.hidden = false;
     customize(false);
-    if (!event.detail) swatches.children[index].focus();
+    if (!event.detail) swatches.children[index + 1].focus();
   });
-  clear.addEventListener('click', () => choose(null));
   edit.addEventListener('click', event => {
     customize(true);
-    if (!event.detail) swatches.children[index].focus();
+    if (!event.detail) swatches.children[index + 1].focus();
   });
-  reset.addEventListener('click', () => { draft = [...defaults]; selectSlot(index); });
-  document.getElementById('color-cancel').addEventListener('click', () => {
-    customize(false);
-    edit.focus({preventScroll:true});
-  });
-  apply.addEventListener('click', () => {
-    palette = draft;
-    if (bridge) bridge.postMessage(palette);
-    else {
-      try { localStorage.setItem(storageKey, JSON.stringify(palette)); }
-      catch { /* Keep this session's palette in memory. */ }
-    }
-    choose(palette[index]);
+  reset.addEventListener('click', () => {
+    savePalette(defaults);
+    selectSlot(palette.indexOf(current));
   });
 
+  // Preview continuously, then write one mark and one palette per gesture.
+  function previewColor() {
+    if (panel.hidden || custom.hidden) return;
+    index = Math.max(0, index);
+    preview = toHex(hue, saturation, value);
+    rich.style.setProperty('--selection-ink', preview);
+    indicator.style.stroke = preview;
+    renderWheel();
+    renderSwatches();
+  }
+  function commitColor() {
+    if (!preview) return;
+    const color = preview;
+    if (color !== palette[index]) savePalette(palette.with(index, color));
+    // Restore the editor selection after a pointer drag, but keep keyboard
+    // users on their slider so they can continue tuning with arrow keys.
+    if (color !== current) setColor(color, {focus:!panel.querySelector(':focus-visible')});
+    clearPreview();
+  }
   function point(event) {
     const rect = wheel.getBoundingClientRect();
     const x = (event.clientX - rect.left) * 2 / rect.width - 1;
     const y = (event.clientY - rect.top) * 2 / rect.height - 1;
     hue = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
     saturation = Math.min(1, Math.hypot(x, y));
-    renderWheel();
+    previewColor();
   }
   wheel.addEventListener('pointerdown', event => {
     if (event.button || !event.isPrimary) return;
@@ -178,8 +208,9 @@ export function bindColors(setColor) {
     point(event);
   });
   wheel.addEventListener('pointermove', event => {
-    if (draft && wheel.hasPointerCapture(event.pointerId)) point(event);
+    if (wheel.hasPointerCapture(event.pointerId)) point(event);
   });
+  wheel.addEventListener('lostpointercapture', commitColor);
   wheel.addEventListener('keydown', event => {
     const step = event.shiftKey ? 10 : 1;
     if (event.key === 'ArrowLeft') hue = (hue - step + 360) % 360;
@@ -188,23 +219,13 @@ export function bindColors(setColor) {
     else if (event.key === 'ArrowDown') saturation = Math.max(0, saturation - step / 100);
     else return;
     event.preventDefault();
-    renderWheel();
+    previewColor();
+    commitColor();
   });
-  brightness.addEventListener('input', () => { value = brightness.value / 100; renderWheel(); });
-  hex.addEventListener('input', () => {
-    const color = hex.value.startsWith('#') ? hex.value : '#' + hex.value;
-    if (!isColor(color)) {
-      hex.setAttribute('aria-invalid','true');
-      apply.disabled = true;
-      return;
-    }
-    [hue,saturation,value] = fromHex(color);
-    renderWheel(true);
-  });
-  hex.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.isComposing) apply.click();
-  });
+  brightness.addEventListener('input', () => { value = brightness.value / 100; previewColor(); });
+  brightness.addEventListener('change', commitColor);
   function dismiss(event) {
+    if (event.type === 'focusin' && preview && rich.contains(event.target)) return;
     if (!panel.hidden && !panel.contains(event.target) && !trigger.contains(event.target)) closeColors();
   }
   document.addEventListener('pointerdown', dismiss, true);

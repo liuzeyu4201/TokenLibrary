@@ -67,32 +67,26 @@
     </div>
   </header>
   <div id="color-panel" role="dialog" aria-labelledby="color-title" hidden>
-    <div class="color-row">
+    <div class="color-row" id="color-heading" hidden>
       <strong id="color-title">文字颜色</strong>
-      <button type="button" id="edit-palette">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5.5 4 4M4 20l4-1L21 6a1.5 1.5 0 0 0 0-2l-1-1a1.5 1.5 0 0 0-2 0L5 16z"/></svg>编辑色板
-      </button>
-      <button type="button" id="reset-palette" hidden>恢复预设</button>
+      <button type="button" id="reset-palette">恢复预设</button>
     </div>
-    <div id="color-swatches" role="group" aria-label="常用颜色"></div>
-    <button type="button" id="clear-color">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg>
-      默认文字颜色
-      <svg class="color-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>
-    </button>
+    <div id="color-swatches" role="group" aria-label="常用颜色">
+      <button type="button" id="default-color" aria-label="默认文字颜色" title="默认文字颜色"></button>
+    </div>
+    <div class="color-row" id="color-options">
+      <button type="button" id="clear-color">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6M4 11a8 8 0 1 1 1.9 6.2"/></svg>默认颜色
+      </button>
+      <button type="button" id="edit-palette">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>编辑色板
+      </button>
+    </div>
     <div id="color-custom" hidden>
       <div id="color-wheel" role="slider" tabindex="0" aria-label="色谱" aria-valuemin="0" aria-valuemax="359" aria-description="左右方向键调色相，上下方向键调饱和度">
         <span></span>
       </div>
       <label class="color-row color-light">明度<input type="range" id="color-value" min="0" max="100" step="0.1"></label>
-      <div class="color-row color-sample">
-        <span aria-hidden="true">Aa 文字预览</span>
-        <input id="color-hex" aria-label="十六进制色值" spellcheck="false" autocomplete="off" maxlength="7">
-      </div>
-      <div class="color-row color-actions">
-        <button type="button" id="color-cancel">取消</button>
-        <button type="button" id="color-apply">保存并应用</button>
-      </div>
     </div>
   </div>
   <p id="error" role="alert" hidden></p>

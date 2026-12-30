@@ -44,9 +44,9 @@ function updateFormats(state) {
 }
 
 export function observeRichEditor(editor, onEdit) {
-  bindColors(color => {
+  bindColors((color, options) => {
     if (!editMode.checked || editMode.disabled) return;
-    editor.action(ctx => applyTextColor(ctx.get(editorViewCtx), color));
+    editor.action(ctx => applyTextColor(ctx.get(editorViewCtx), color, options));
   });
   editor.use($prose(() => new Plugin({
     view(view) {

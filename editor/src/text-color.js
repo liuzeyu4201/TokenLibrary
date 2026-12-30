@@ -103,7 +103,7 @@ export function selectionColor(state) {
   return value ?? null;
 }
 
-export function applyTextColor(view, color) {
+export function applyTextColor(view, color, {focus = true} = {}) {
   if (!view.editable || view.composing || (color !== null && !isColor(color))) return;
   const {state} = view, {empty, $from, from, to} = state.selection;
   const type = state.schema.marks.textColor;
@@ -123,5 +123,5 @@ export function applyTextColor(view, color) {
     });
   }
   view.dispatch(tr);
-  view.focus();
+  if (focus) view.focus();
 }
