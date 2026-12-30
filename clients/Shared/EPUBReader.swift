@@ -86,7 +86,6 @@ struct EPUBReader: View {
     @State private var showingContents = false
     @State private var settings = false
     @State private var filter = ""
-    @State private var completed = false
     @State private var marks: [EPUBMark] = []
     @State private var showingMarks = false
     @State private var editing: MarkEditor?
@@ -119,7 +118,6 @@ struct EPUBReader: View {
     private var section: Int { target?.section ?? 0 }
     private var count: Int { book?.sections.count ?? 0 }
     private var progress: Double {
-        if completed { return 1 }
         guard count > 0, let chapter else { return 0 }
         let local = Double(block ?? 0) / Double(max(1, chapter.blocks.count))
         return min(1, max(0, (Double(section) + local) / Double(count)))
@@ -227,6 +225,17 @@ struct EPUBReader: View {
             }
             .accessibilityLabel("高亮与批注").help("高亮与批注")
             .keyboardShortcut("a", modifiers: [.command, .shift])
+            if !currentDocument.catalog.archived {
+                let starred = currentDocument.catalog.isFavorite
+                Button { model.toggleFavorite(currentDocument) } label: {
+                    Image(systemName: starred ? "star.fill" : "star")
+                        .foregroundStyle(starred ? LibraryPalette.ribbon : paper.ink)
+                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                        .frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .accessibilityLabel(starred ? "取消收藏" : "收藏")
+                .help(starred ? "取消收藏" : "收藏")
+            }
             Button { settings.toggle() } label: {
                 Image(systemName: "textformat.size").frame(width: 40, height: 40).contentShape(Rectangle())
             }.accessibilityLabel("排版与主题").help("排版与主题")
@@ -422,9 +431,7 @@ struct EPUBReader: View {
                         HStack { Text("下一节"); Image(systemName: "chevron.right") }
                     }.keyboardShortcut(.rightArrow, modifiers: .command)
                 } else {
-                    Button { finish() } label: {
-                        Label(completed ? "已读完" : "标为已读", systemImage: completed ? "checkmark.circle.fill" : "checkmark.circle")
-                    }.disabled(completed || chapter == nil)
+                    Text("已至末节").font(.caption).opacity(0.56)
                 }
             }.buttonStyle(.plain).padding(.horizontal, 22).frame(minHeight: 46)
         }
@@ -477,7 +484,6 @@ struct EPUBReader: View {
             try Task.checkCancellation()
             if let expected = document.catalog.originalFileHash, expected != hash { throw TransferError.hashMismatch }
             fileHash = hash
-            completed = document.catalog.readingStatus == .finished
             if let request, await follow(request, in: volume, initial: true) { return }
             try Task.checkCancellation()
             let last = document.catalog.readingPositions.filter { $0.fileHash == hash && $0.epub != nil }
@@ -581,22 +587,15 @@ struct EPUBReader: View {
         }
     }
 
+    private var currentDocument: LibraryDocument {
+        model.documents.first { $0.id == document.id } ?? document
+    }
+
     private func remember() {
         guard let chapter, let block, chapter.blocks.indices.contains(block),
               let book, book.sections.indices.contains(section) else { return }
         pending = Save(section: section, location: EPUBLocation(path: book.sections[section].path,
                        block: block, blockCount: chapter.blocks.count))
-    }
-
-    private func finish() {
-        save()
-        do {
-            guard let current = try store.loadDocument(id: document.id), current.originalBlobID == document.originalBlobID,
-                  current.state == "active" else { return }
-            _ = try store.updateCatalog(id: current.id) { $0.readingStatus = .finished; $0.wantToRead = nil }
-            completed = true
-            if store === model.store { model.reload(); model.requestSync() }
-        } catch { if store === model.store { model.reportLocal("标为已读", error: error) } }
     }
 
     private func handle(_ action: EPUBTextAction, mark: EPUBMark) {

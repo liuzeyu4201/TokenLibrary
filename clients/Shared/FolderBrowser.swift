@@ -341,6 +341,7 @@ struct FolderBrowser<Actions: View>: View {
                         .help("在文件夹中显示").accessibilityHint("在文件夹中显示")
                     }
                 }
+                ShelfRowTrailingActions(item: item, model: model, open: { open(item) })
                 more(item)
             }
             .padding(14).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 12))

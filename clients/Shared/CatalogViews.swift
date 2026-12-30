@@ -52,6 +52,7 @@ struct CatalogViewFilters: Equatable {
     var yearFrom = ""
     var yearTo = ""
     var readingStatus: CatalogReadingStatus?
+    var favoriteOnly = false
     var archive: CatalogArchiveFilter = .all
     var availability: CatalogAvailabilityFilter = .all
     var summary: String {
@@ -60,6 +61,7 @@ struct CatalogViewFilters: Equatable {
         if !tag.isEmpty { parts.append("标签：" + tag) }
         if !yearFrom.isEmpty || !yearTo.isEmpty { parts.append("年份：" + (yearFrom.isEmpty ? "不限" : yearFrom) + "—" + (yearTo.isEmpty ? "不限" : yearTo)) }
         if let readingStatus { parts.append(readingStatus.title) }
+        if favoriteOnly { parts.append("已收藏") }
         if archive != .all { parts.append(archive.title) }
         if availability != .all { parts.append(availability.title) }
         return parts.joined(separator: " · ")
@@ -73,7 +75,7 @@ struct CatalogViewFilters: Equatable {
     }
     func query(section: CatalogSection, text: String, topicID: String?) -> CatalogQuery {
         CatalogQuery(section: section, text: text, topicID: topicID, tag: tag.isEmpty ? nil : tag, readingStatus: readingStatus,
-                     author: author.isEmpty ? nil : author, yearFrom: Int(yearFrom), yearTo: Int(yearTo), archive: archive, availability: availability)
+                     favoriteOnly: favoriteOnly, author: author.isEmpty ? nil : author, yearFrom: Int(yearFrom), yearTo: Int(yearTo), archive: archive, availability: availability)
     }
     mutating func normalize() {
         author = author.trimmingCharacters(in: .whitespacesAndNewlines); tag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -120,19 +122,15 @@ struct CatalogFilterSheet: View {
                     Text("标签按完整名称匹配。按年份筛选时会略过出版年份为空的资料。")
                         .font(.caption).foregroundStyle(LibraryPalette.muted)
                 }
-                Section("阅读与保存") {
+                Section("阅读与整理") {
                     Picker("阅读状态", selection: $draft.readingStatus) {
                         Text("不限").tag(Optional<CatalogReadingStatus>.none)
-                        ForEach(CatalogReadingStatus.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                        ForEach([CatalogReadingStatus.toRead, .reading, .reference], id: \.self) { Text($0.title).tag(Optional($0)) }
                     }
+                    Toggle("仅看收藏", isOn: $draft.favoriteOnly)
                     Picker("归档状态", selection: $draft.archive) {
                         ForEach(CatalogArchiveFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    Picker("本机原件", selection: $draft.availability) {
-                        ForEach(CatalogAvailabilityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Text("扫描版 PDF 下载后可以离线阅读。")
-                        .font(.caption).foregroundStyle(LibraryPalette.muted)
                 }
                 Section("排序") {
                     Picker("顺序", selection: $sorting) {
@@ -474,23 +472,22 @@ struct CatalogRelatedEntry: Identifiable {
 }
 
 enum ShelfReadingChoice: String, CaseIterable {
-    case unread = "未读", wanted = "想读", reading = "在读", finished = "已读", reference = "仅作参考"
+    case unread = "未读", queued = "阅读队列", reading = "在读", reference = "仅作参考"
 
     init(_ metadata: CatalogMetadata) {
         switch metadata.readingStatus {
-        case .toRead: self = metadata.wantToRead == true ? .wanted : .unread
+        case .toRead: self = metadata.wantToRead == true ? .queued : .unread
         case .reading: self = .reading
-        case .finished: self = .finished
+        case .finished: self = .unread
         case .reference: self = .reference
         }
     }
 
     func apply(to metadata: inout CatalogMetadata) {
-        metadata.wantToRead = self == .wanted ? true : nil
+        metadata.wantToRead = self == .queued ? true : nil
         metadata.readingStatus = switch self {
-        case .unread, .wanted: .toRead
+        case .unread, .queued: .toRead
         case .reading: .reading
-        case .finished: .finished
         case .reference: .reference
         }
     }
@@ -506,7 +503,7 @@ struct CatalogInspectorView: View {
     var currentDeviceID: String? = nil
     var onEPUBSource: ((LibraryDocument, CatalogExcerpt) -> Void)? = nil
 
-    private static let quickReadingChoices: [ShelfReadingChoice] = [.unread, .wanted, .reading, .finished]
+    private static let quickReadingChoices: [ShelfReadingChoice] = [.unread, .queued, .reading]
 
     @State private var current: LibraryDocument?
     @Environment(\.dismiss) private var dismiss
@@ -664,6 +661,13 @@ struct CatalogInspectorView: View {
             HStack(alignment: .top, spacing: 16) {
                 if doc.kind.isBookFile {
                     Jacket(item: item)
+                        .overlay(alignment: .topTrailing) {
+                            if doc.catalog.isFavorite {
+                                FavoriteRibbonMark(width: 11, height: 24)
+                                    .padding(.trailing, 8)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
                         .frame(width: 82)
                         .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
                 }
@@ -694,6 +698,18 @@ struct CatalogInspectorView: View {
                                 .buttonStyle(InkButtonStyle(prominent: true))
                         }
                         if !doc.catalog.archived {
+                            if doc.kind.isBookFile || [.book, .paper].contains(doc.catalog.category) {
+                                let starred = doc.catalog.isFavorite
+                                Button {
+                                    withAnimation(reduced ? nil : LibraryMotion.touch) {
+                                        perform { _ = try store.updateCatalog(id: doc.id) { $0.favorite = starred ? nil : true } }
+                                    }
+                                } label: {
+                                    Label(starred ? "已收藏" : "收藏", systemImage: starred ? "star.fill" : "star")
+                                        .foregroundStyle(starred ? LibraryPalette.ribbon : LibraryPalette.ink)
+                                }
+                                .buttonStyle(InkButtonStyle())
+                            }
                             Button(doc.kind == .folder ? "编辑专题" : "编辑信息") { editing = true }
                                 .buttonStyle(InkButtonStyle())
                         }

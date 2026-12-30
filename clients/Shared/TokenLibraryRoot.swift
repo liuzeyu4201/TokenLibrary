@@ -132,6 +132,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var searchRevision = 0
     @Published var openDownloadError: String?
     @Published var openProgress: Double?
+    @Published var shelfDownloads: Set<String> = []
     private var openRun = UUID()
     @Published var searching=false
     @Published var searchCoverage:LibrarySearchCoverage?
@@ -317,6 +318,57 @@ final class AppModel: ObservableObject {
             catalogChanged()
         } catch {
             reportLocal("设置颜色", error: error)
+        }
+    }
+
+    func toggleFavorite(_ document: LibraryDocument) {
+        let latest = (try? store.loadDocument(id: document.id)) ?? document
+        guard !latest.catalog.archived else { return }
+        let next = !latest.catalog.isFavorite
+        do {
+            _ = try store.updateCatalog(id: document.id) { $0.favorite = next ? true : nil }
+            catalogChanged()
+        } catch {
+            reportLocal(next ? "收藏" : "取消收藏", error: error)
+        }
+    }
+
+    func toggleReadingQueue(_ document: LibraryDocument) {
+        let latest = (try? store.loadDocument(id: document.id)) ?? document
+        guard !latest.catalog.archived else { return }
+        let queued = latest.catalog.readingStatus == .toRead && latest.catalog.wantToRead == true
+        do {
+            _ = try store.updateCatalog(id: document.id) {
+                if queued {
+                    $0.wantToRead = nil
+                } else {
+                    $0.readingStatus = .toRead
+                    $0.wantToRead = true
+                }
+            }
+            catalogChanged()
+        } catch {
+            reportLocal(queued ? "移出阅读队列" : "加入阅读队列", error: error)
+        }
+    }
+
+    func downloadBookToDevice(_ document: LibraryDocument) {
+        guard let client, !isLocalWorkspace, shelfDownloads.insert(document.id).inserted else { return }
+        let activeStore = store
+        Task {
+            defer {
+                if activeStore === store { shelfDownloads.remove(document.id) }
+            }
+            do {
+                _ = try await client.downloadOpenedDocument(document, store: activeStore)
+                guard activeStore === store, let doc = try activeStore.loadDocument(id: document.id),
+                      let i = documents.firstIndex(where: { $0.id == document.id }) else { return }
+                documents[i] = doc
+                // Indexing is optional. A searchable-text failure does not undo a verified download.
+                _ = await Task.detached(priority: .utility) { try? activeStore.readerPages(for: doc).count }.value
+            } catch {
+                if activeStore === store { reportLocal("下载图书", error: error) }
+            }
         }
     }
 
@@ -832,7 +884,7 @@ final class AppModel: ObservableObject {
 
     private func stopSync() {
         syncTask?.cancel();syncTask=nil;syncRunID=nil;syncRequested=false;syncing=false
-        importedID=nil;renameTarget=nil;moveTarget=nil;sourceReturnContext=nil
+        importedID=nil;renameTarget=nil;moveTarget=nil;sourceReturnContext=nil;shelfDownloads.removeAll()
     }
 
     func documentNeedsLocalFile(_ document: LibraryDocument) -> Bool {
@@ -2609,6 +2661,14 @@ struct PDFReaderView: View {
                 Button("添加批注…") { beginComment() }
                 Button("管理批注") { annotationDocument=document;annotationsPresented=true }
             } label: { Label("批注", systemImage: "text.bubble") }
+            if !document.catalog.archived {
+                let starred = document.catalog.isFavorite
+                Button { model.toggleFavorite(document) } label: {
+                    Label(starred ? "取消收藏" : "收藏", systemImage: starred ? "star.fill" : "star")
+                        .foregroundStyle(starred ? LibraryPalette.ribbon : LibraryPalette.ink)
+                }
+                .help(starred ? "取消收藏" : "收藏")
+            }
             Menu {
                 #if os(iOS)
                 Button(focusedReading ? "退出专注阅读" : "专注阅读") { setFocus(!focusedReading) }

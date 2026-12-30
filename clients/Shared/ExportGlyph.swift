@@ -14,6 +14,7 @@ enum LibraryPalette {
     static let pine = adaptive(light: (0x22, 0x46, 0xB7), dark: (0xA5, 0xC4, 0xFF))
     static let selected = adaptive(light: (0xD5, 0xE4, 0xFF), dark: (0x25, 0x3F, 0x70))
     static let evergreen = Color(red: 0.14, green: 0.29, blue: 0.78)
+    static let ribbon = adaptive(light: (0xC5, 0x34, 0x47), dark: (0xE2, 0x5B, 0x6D))
     static let surface = adaptive(light: (0xFF, 0xFF, 0xFF), dark: (0x19, 0x2A, 0x4A))
 
     private static func adaptive(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {

@@ -643,4 +643,36 @@ final class CatalogTests: XCTestCase {
         XCTAssertLessThan(p95, 500, "metadata filtering/sorting must stay within the existing local search latency budget")
     }
 
+    func testFavoriteIsOrthogonalToReadingStatusAndClearsCleanly() throws {
+        let store = try makeStore()
+        let book = try seed(store, name: "favorite.pdf")
+        let queuedAndStarred = try store.updateCatalog(id: book.id) {
+            $0.readingStatus = .toRead
+            $0.wantToRead = true
+            $0.favorite = true
+        }
+        XCTAssertTrue(queuedAndStarred.catalog.isFavorite)
+        XCTAssertEqual(queuedAndStarred.catalog.wantToRead, true)
+        XCTAssertTrue(CatalogQuery(favoriteOnly: true).matches(queuedAndStarred))
+
+        // Starting to read clears the queue flag while preserving favorite.
+        let reading = try store.recordCatalogReadingPosition(id: book.id, deviceID: "mac", pageIndex: 1, totalPages: 20, fileHash: "hash")
+        XCTAssertEqual(reading.catalog.readingStatus, .reading)
+        XCTAssertNil(reading.catalog.wantToRead)
+        XCTAssertTrue(reading.catalog.isFavorite)
+
+        // Removing favorite strips the optional key without altering reading status.
+        let unstarred = try store.updateCatalog(id: book.id) { $0.favorite = nil }
+        XCTAssertFalse(unstarred.catalog.isFavorite)
+        XCTAssertEqual(unstarred.catalog.readingStatus, .reading)
+        XCTAssertFalse(CatalogQuery(favoriteOnly: true).matches(unstarred))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(unstarred.metadataJSON.utf8)) as? [String: Any])
+        XCTAssertNil(json["favorite"])
+
+        // Legacy finished status transitions cleanly into reading when opened again.
+        _ = try store.updateCatalog(id: book.id) { $0.readingStatus = .finished }
+        let reopened = try store.recordCatalogReadingPosition(id: book.id, deviceID: "mac", pageIndex: 2, totalPages: 20, fileHash: "hash")
+        XCTAssertEqual(reopened.catalog.readingStatus, .reading)
+    }
+
 }

@@ -17,10 +17,12 @@ struct ShelfItem: Identifiable, Sendable {
         if !metadata.authors.isEmpty { return metadata.authors.joined(separator: "、") }
         return document.kind.isBookFile ? document.kind.formatLabel : "笔记"
     }
+    var isFavorite: Bool { metadata.isFavorite }
+    var isQueued: Bool { metadata.readingStatus == .toRead && metadata.wantToRead == true }
+    var needsCloudDownload: Bool { document.kind.isBookFile && !available && document.originalBlobID != nil }
     var fraction: Double? {
         guard let position, let count = position.totalPages, count > position.pageIndex else { return nil }
         if let anchor = position.epub, anchor.blockCount > 0 {
-            if metadata.readingStatus == .finished { return 1 }
             return (Double(position.pageIndex) + min(1, max(0, Double(anchor.block) / Double(anchor.blockCount)))) / Double(count)
         }
         return Double(position.pageIndex + 1) / Double(count)
@@ -52,9 +54,8 @@ struct ShelfIndex: Sendable {
     var notes: [ShelfItem] = []
     var notebook = NotebookIndex()
     var reading: [ShelfItem] = []
-    var wanted: [ShelfItem] = []
-    var finished: [ShelfItem] = []
-    var downloaded: [ShelfItem] = []
+    var queue: [ShelfItem] = []
+    var favorites: [ShelfItem] = []
     var archived: [ShelfItem] = []
     var inbox: [ShelfItem] = []
     var resume: ShelfItem? { reading.first { $0.document.kind.isBookFile && $0.position != nil } }
@@ -63,9 +64,8 @@ struct ShelfIndex: Sendable {
         switch filter {
         case .all: books
         case .reading: reading
-        case .wanted: wanted
-        case .finished: finished
-        case .downloaded: downloaded
+        case .queue: queue
+        case .favorites: favorites
         case .archived: archived
         case .inbox: inbox
         case .topic(let id):
@@ -114,15 +114,16 @@ struct ShelfIndex: Sendable {
             if m.inbox { inbox.append(item) }
             guard doc.kind.isBookFile || m.category == .book || m.category == .paper else { continue }
             books.append(item)
-            if item.available { downloaded.append(item) }
             if m.readingStatus == .reading { reading.append(item) }
-            if m.readingStatus == .finished { finished.append(item) }
-            if m.readingStatus == .toRead && m.wantToRead == true { wanted.append(item) }
+            if m.readingStatus == .toRead && m.wantToRead == true { queue.append(item) }
+            if m.isFavorite { favorites.append(item) }
         }
         tree = FolderIndex(documents, roots: roots, metadata: items)
         notes.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
         books.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
         reading.sort { ($0.position?.updatedAt ?? .distantPast) > ($1.position?.updatedAt ?? .distantPast) }
+        queue.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
+        favorites.sort { ($0.metadata.importedAt ?? .distantPast) > ($1.metadata.importedAt ?? .distantPast) }
         topics.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 }
@@ -218,15 +219,14 @@ struct Jacket: View {
 }
 
 enum ShelfFilter: Hashable {
-    case all, reading, wanted, finished, downloaded, archived, inbox, topic(String)
+    case all, reading, queue, favorites, archived, inbox, topic(String)
 
     func title(in index: ShelfIndex) -> String {
         switch self {
         case .all: "全部藏书"
         case .reading: "在读"
-        case .wanted: "想读"
-        case .finished: "已读"
-        case .downloaded: "已下载"
+        case .queue: "阅读队列"
+        case .favorites: "收藏"
         case .archived: "归档"
         case .inbox: "待整理"
         case .topic(let id): index.items[id]?.title ?? "专题"
@@ -235,15 +235,15 @@ enum ShelfFilter: Hashable {
 }
 
 enum ShelfTab: CaseIterable {
-    case books, folders, notes, discover, people
+    case books, folders, notes, people, discover
 
     var label: (String, String) {
         switch self {
         case .books: ("书架", "books.vertical")
         case .folders: ("文件夹", "folder")
         case .notes: ("笔记", "square.and.pencil")
-        case .discover: ("找书", "building.columns")
         case .people: ("找人", "person.2")
+        case .discover: ("找书", "building.columns")
         }
     }
     @MainActor func destination(in model: AppModel) -> String {
@@ -273,11 +273,9 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     @AppStorage(ShelfSort.preference) private var sort = ShelfSort.createdAt
     @AppStorage(ShelfSort.ascendingPreference) private var sortAscending = false
     @AppStorage("library.bookList") private var listMode = false
-    @AppStorage(ShelfScene.preference) private var scene = ShelfScene.snow
     @State private var details: ShelfItem?
     @State private var searching = false
     @FocusState private var focused: Bool
-    @State private var downloads: Set<String> = []
     @State private var locatedID: String?
     @State private var expandedBook: String?
     @State private var creatingFolder = false
@@ -522,25 +520,10 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     }
                     .padding(.top, 24)
                 }
+                .padding(.bottom, 12)
                 .animation(reduced ? nil : LibraryMotion.turn, value: route)
             }
             .scrollIndicators(.never)
-            Menu {
-                ShelfScenePicker().pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: scene.symbol).frame(width: 20)
-                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
-                    Text(scene.label).lineLimit(1)
-                    Spacer()
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
-                }
-                .padding(.horizontal, 13).frame(height: 42)
-                .foregroundStyle(LibraryPalette.pine)
-                .background(LibraryPalette.surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
-                .contentShape(Rectangle())
-            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .accessibilityLabel("书架主题，" + scene.label).padding(.vertical, 12)
             Divider()
             Button(action: settings) {
                 HStack {
@@ -732,7 +715,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     }
 
     @ViewBuilder private var filterMenu: some View {
-        ForEach([ShelfFilter.all, .reading, .wanted, .finished, .downloaded], id: \.self) { value in
+        ForEach([ShelfFilter.all, .reading, .queue, .favorites], id: \.self) { value in
             Button { choose(value) } label: {
                 if filter == value { Label(value.title(in: index), systemImage: "checkmark") }
                 else { Text(value.title(in: index)) }
@@ -873,7 +856,12 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             if notes || all {
                 Text(notes ? "点右上角的「＋」新建笔记，或从书里摘录。" : "点右上角的「＋」导入第一本书。")
             } else {
-                if case .topic = filter { Text("在图书或笔记详情里勾选这个专题。") }
+                switch filter {
+                case .topic: Text("在图书或笔记详情里勾选这个专题。")
+                case .queue: Text("在图书菜单或详情里将书加入阅读队列。")
+                case .favorites: Text("点击书皮右上角的丝签，或在菜单里收藏喜欢的书。")
+                default: EmptyView()
+                }
                 Button("查看全部藏书") { choose(.all) }.buttonStyle(InkButtonStyle())
             }
         }.foregroundStyle(LibraryPalette.muted).multilineTextAlignment(.center)
@@ -896,10 +884,6 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     }.contentShape(Rectangle())
                 }.accessibilityLabel(entry.label).help(entry.label)
                 HStack(spacing: 3) {
-                    if item.document.kind.isBookFile && !item.available {
-                        Image(systemName: downloads.contains(item.id) ? "arrow.down" : "icloud")
-                            .accessibilityLabel("尚未下载")
-                    }
                     Text(item.byline).lineLimit(1)
                     Spacer(minLength: 0)
                     more(item)
@@ -930,6 +914,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }
+            ShelfRowTrailingActions(item: item, model: model, open: { open(item) })
             more(item)
         }
         .padding(13).background(LibraryPalette.surface, in: RoundedRectangle(cornerRadius: 14))
@@ -958,35 +943,26 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             } else if item.metadata.archived || filter == .inbox || item.metadata.category == .book || item.metadata.category == .paper {
                 Button("笔记详情") { details = item }
             }
+            if doc.kind.isBookFile || [.book, .paper].contains(item.metadata.category), !item.metadata.archived {
+                Button { model.toggleFavorite(doc) } label: {
+                    Label(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "star.slash" : "star")
+                }
+                Button { model.toggleReadingQueue(doc) } label: {
+                    Label(item.isQueued ? "移出阅读队列" : "加入阅读队列", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+            }
             if doc.kind == .md && !doc.catalog.archived {
                 Button("移到笔记文件夹或书中") { noteAction = .move(doc) }
             }
             if !doc.isNotebookItem && (hasQuery || route != .folders) && index.tree.root(of: doc.parentId) != nil {
                 Button("在文件夹中显示") { locate(item) }
             }
-            if doc.kind.isBookFile && !item.available && model.client != nil && !model.isLocalWorkspace {
-                Button(downloads.contains(item.id) ? "正在下载…" : "下载到本机") { download(item) }
-                    .disabled(downloads.contains(item.id))
+            if item.needsCloudDownload && model.client != nil && !model.isLocalWorkspace {
+                let downloading = model.shelfDownloads.contains(item.id)
+                Button(downloading ? "正在下载…" : "下载到本机") { model.downloadBookToDevice(doc) }
+                    .disabled(downloading)
             }
             actions(doc)
-        }
-    }
-
-    private func download(_ item: ShelfItem) {
-        guard let client = model.client, downloads.insert(item.id).inserted else { return }
-        let store = model.store
-        Task {
-            defer { downloads.remove(item.id) }
-            do {
-                try await client.downloadOpenedDocument(item.document, store: store)
-                guard store === model.store, let doc = try store.loadDocument(id: item.id),
-                      let i = model.documents.firstIndex(where: { $0.id == item.id }) else { return }
-                model.documents[i] = doc
-                // Indexing is optional. A searchable-text failure does not undo a verified download.
-                _ = await Task.detached(priority: .utility) { try? store.readerPages(for: doc).count }.value
-            } catch {
-                if store === model.store { model.reportLocal("下载图书", error: error) }
-            }
         }
     }
 

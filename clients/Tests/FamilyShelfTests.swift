@@ -85,7 +85,7 @@ final class FamilyShelfTests: XCTestCase {
     }
 
     func testShelfDestinationsKeepUnclassifiedFilesAndSeparatePlainNotes() throws {
-        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找书", "找人"])
+        XCTAssertEqual(ShelfTab.allCases.map { $0.label.0 }, ["书架", "文件夹", "笔记", "找人", "找书"])
         var recent = CatalogMetadata()
         recent.importedAt = Date(timeIntervalSince1970: 40)
         recent.inbox = true
@@ -289,31 +289,49 @@ final class FamilyShelfTests: XCTestCase {
         XCTAssertEqual(ShelfIndex([note,valid,changed]).resume?.id, valid.id)
     }
 
-    func testReadingStatusDistinguishesUnreadFromExplicitWishes() throws {
+    func testReadingStatusDistinguishesUnreadFromReadingQueueAndFavoritesStayOrthogonal() throws {
         var metadata = CatalogMetadata()
         XCTAssertEqual(ShelfReadingChoice(metadata), .unread)
-        for choice in [ShelfReadingChoice.wanted, .reading, .finished, .reference, .wanted, .unread] {
+        for choice in [ShelfReadingChoice.queued, .reading, .reference, .queued, .unread] {
             choice.apply(to: &metadata)
             XCTAssertEqual(ShelfReadingChoice(metadata), choice)
             let index = try ShelfIndex([book("test", metadata)])
-            XCTAssertEqual(index.wanted.count, choice == .wanted ? 1 : 0)
-            XCTAssertEqual(index.finished.count, choice == .finished ? 1 : 0)
+            XCTAssertEqual(index.queue.count, choice == .queued ? 1 : 0)
             XCTAssertEqual(index.reading.count, choice == .reading ? 1 : 0)
+            XCTAssertTrue(index.favorites.isEmpty)
         }
+        metadata.readingStatus = .reading
+        metadata.favorite = true
+        let both = try ShelfIndex([book("fav", metadata)])
+        XCTAssertEqual(both.reading.map(\.id), ["fav"])
+        XCTAssertEqual(both.favorites.map(\.id), ["fav"])
+        metadata.readingStatus = .finished
+        XCTAssertEqual(ShelfReadingChoice(metadata), .unread)
     }
 
-    func testOldBooksAreNotImplicitlyWantedAndInactiveItemsStayOffTheShelf() throws {
-        var wanted = CatalogMetadata()
-        wanted.wantToRead = true
-        wanted.importedAt = Date()
-        var removed = try book("removed", wanted)
+    func testOldBooksAreNotImplicitlyQueuedAndCloudBadgeReflectsRemoteOnlyState() throws {
+        var queued = CatalogMetadata()
+        queued.wantToRead = true
+        queued.favorite = true
+        queued.importedAt = Date()
+        var removed = try book("removed", queued)
         removed.state = "trashed"
-        var archived = wanted
+        var archived = queued
         archived.archived = true
-        let shelf = try ShelfIndex([book("original"), removed, book("archived", archived), book("wanted", wanted)])
-        XCTAssertEqual(shelf.books.map(\.title), ["wanted", "original"])
-        XCTAssertEqual(shelf.wanted.map(\.id), ["wanted"])
-        XCTAssertTrue(shelf.downloaded.isEmpty)
+        var remoteOnly = try book("queued", queued)
+        remoteOnly.pdfBlobId = "blob-remote"
+        let localURL = FileManager.default.temporaryDirectory.appendingPathComponent("local-\(UUID().uuidString).pdf")
+        try Data("pdf".utf8).write(to: localURL)
+        defer { try? FileManager.default.removeItem(at: localURL) }
+        var localCopy = try book("original")
+        localCopy.pdfBlobId = "blob-local"
+        localCopy.pdfPath = localURL.path
+        let shelf = try ShelfIndex([localCopy, removed, book("archived", archived), remoteOnly])
+        XCTAssertEqual(shelf.books.map(\.title), ["queued", "original"])
+        XCTAssertEqual(shelf.queue.map(\.id), ["queued"])
+        XCTAssertEqual(shelf.favorites.map(\.id), ["queued"])
+        XCTAssertEqual(shelf.items["queued"]?.needsCloudDownload, true)
+        XCTAssertEqual(shelf.items["original"]?.needsCloudDownload, false)
         XCTAssertEqual(shelf.results(for: .archived).map(\.id), ["archived"])
         XCTAssertNotNil(shelf.items["archived"])
         XCTAssertNil(shelf.items["removed"])

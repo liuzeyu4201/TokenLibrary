@@ -219,9 +219,8 @@ struct ReadingRail: View {
             Text("我的阅读").font(.system(size: 12, weight: .medium)).tracking(1.5)
                 .foregroundStyle(LibraryPalette.muted).padding(.leading, 14).padding(.bottom, 9)
             link(.reading, "book", index.reading.count)
-            link(.wanted, "bookmark", index.wanted.count)
-            link(.finished, "checkmark.circle", index.finished.count)
-            link(.downloaded, "arrow.down.to.line", index.downloaded.count)
+            link(.queue, "text.line.first.and.arrowtriangle.forward", index.queue.count)
+            link(.favorites, current == .favorites ? "star.fill" : "star", index.favorites.count)
         }
         .animation(reduced ? nil : LibraryMotion.glide, value: current)
     }

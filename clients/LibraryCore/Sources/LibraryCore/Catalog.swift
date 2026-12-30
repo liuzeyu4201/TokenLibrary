@@ -107,8 +107,10 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
     public var archived = false
     public var archivedAt: Date?
     public var readingStatus: CatalogReadingStatus = .toRead
-    // Existing books default to toRead. Only an explicit choice belongs on the wish list.
+    // Existing books default to toRead. Only an explicit choice enters the reading queue.
     public var wantToRead: Bool?
+    public var favorite: Bool?
+    public var isFavorite: Bool { favorite == true }
     public var recommendation: String?
     public var recommendedAt: Date?
     public var readingPositions: [CatalogReadingPosition] = []
@@ -129,7 +131,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, category, title, authors, year, isbn, doi, publication, sourceURL, abstract
         case topicIDs, tags, shelfColor, inbox, archived, archivedAt, readingStatus, readingPositions
-        case wantToRead, recommendation, recommendedAt
+        case wantToRead, favorite, recommendation, recommendedAt
         case noteHome, sourceIDs, relatedIDs, excerpts, originalFilename, originalFileHash, importedAt
     }
 
@@ -154,6 +156,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
         archivedAt = try? c.decode(Date.self, forKey: .archivedAt)
         readingStatus = (try? c.decode(CatalogReadingStatus.self, forKey: .readingStatus)) ?? .toRead
         wantToRead = try? c.decode(Bool.self, forKey: .wantToRead)
+        favorite = try? c.decode(Bool.self, forKey: .favorite)
         recommendation = try? c.decode(String.self, forKey: .recommendation)
         recommendedAt = try? c.decode(Date.self, forKey: .recommendedAt)
         readingPositions = (try? c.decode([CatalogReadingPosition].self, forKey: .readingPositions)) ?? []
@@ -199,7 +202,7 @@ public struct CatalogMetadata: Codable, Equatable, Sendable {
                 }
             }
         }
-        let optional = ["noteHome", "year", "archivedAt", "originalFileHash", "importedAt", "wantToRead", "recommendation", "recommendedAt"]
+        let optional = ["noteHome", "year", "archivedAt", "originalFileHash", "importedAt", "wantToRead", "favorite", "recommendation", "recommendedAt"]
         for key in optional { fields.removeValue(forKey: key) }
         fields.merge(known) { _, new in new }
         return String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
@@ -296,16 +299,17 @@ public struct CatalogQuery: Equatable, Sendable {
     public var tag: String?
     public var year: Int?
     public var readingStatus: CatalogReadingStatus?
+    public var favoriteOnly: Bool
     public var author: String?
     public var yearFrom: Int?
     public var yearTo: Int?
     public var archive: CatalogArchiveFilter
     public var availability: CatalogAvailabilityFilter
     public init(section: CatalogSection = .all, text: String = "", topicID: String? = nil, tag: String? = nil, year: Int? = nil, readingStatus: CatalogReadingStatus? = nil,
-                author: String? = nil, yearFrom: Int? = nil, yearTo: Int? = nil, archive: CatalogArchiveFilter = .all,
+                favoriteOnly: Bool = false, author: String? = nil, yearFrom: Int? = nil, yearTo: Int? = nil, archive: CatalogArchiveFilter = .all,
                 availability: CatalogAvailabilityFilter = .all) {
         self.section = section; self.text = text; self.topicID = topicID; self.tag = tag
-        self.year = year; self.readingStatus = readingStatus; self.author = author
+        self.year = year; self.readingStatus = readingStatus; self.favoriteOnly = favoriteOnly; self.author = author
         self.yearFrom = yearFrom; self.yearTo = yearTo; self.archive = archive; self.availability = availability
     }
 
@@ -385,6 +389,7 @@ public struct CatalogQuery: Equatable, Sendable {
         }
         if let yearFrom, let yearTo, yearFrom > yearTo { return false }
         if let readingStatus, m.readingStatus != readingStatus { return false }
+        if favoriteOnly && !m.isFavorite { return false }
         if let author, !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let terms = author.split(whereSeparator: \.isWhitespace).map(String.init)
             guard m.authors.contains(where: { name in
@@ -626,7 +631,7 @@ public extension DocumentStore {
                 p.epub = location
                 m.readingPositions.removeAll { $0.deviceID == deviceID }
                 m.readingPositions.append(p)
-                if m.readingStatus == .toRead { m.readingStatus = .reading; m.wantToRead = nil }
+                if m.readingStatus == .toRead || m.readingStatus == .finished { m.readingStatus = .reading; m.wantToRead = nil }
             }
         }
     }
@@ -643,7 +648,7 @@ public extension DocumentStore {
                    previous.pageIndex == pageIndex, previous.totalPages == totalPages, previous.fileHash == fileHash { return }
                 m.readingPositions.removeAll { $0.deviceID == deviceID }
                 m.readingPositions.append(CatalogReadingPosition(deviceID: deviceID, pageIndex: pageIndex, totalPages: totalPages, fileHash: fileHash))
-                if m.readingStatus == .toRead { m.readingStatus = .reading; m.wantToRead = nil }
+                if m.readingStatus == .toRead || m.readingStatus == .finished { m.readingStatus = .reading; m.wantToRead = nil }
             }
         }
     }

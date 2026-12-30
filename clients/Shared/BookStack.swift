@@ -55,7 +55,7 @@ struct BookGrid<Content: View, Actions: View>: View {
                     }
                 }
                 if selection == nil || item.id != expanded {
-                    content(ShelfEntryAction(item: item, index: index, open: open, expand: { select(item.id) }))
+                    content(ShelfEntryAction(item: item, index: index, model: model, open: open, expand: { select(item.id) }))
                         .transition(reduced ? .identity : OutlineMotion.cell(wrapping: slot.id.wraps))
                 }
             }
@@ -157,13 +157,298 @@ struct BookOutlineAnchor: Hashable {
     }
 }
 
+struct BookmarkRibbonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.width * 0.44))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.closeSubpath()
+        }
+    }
+}
+
+struct EditorialSparkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX, cy = rect.midY
+        let rx = rect.width / 2, ry = rect.height / 2
+        let pinch: CGFloat = 0.22
+        return Path { path in
+            path.move(to: CGPoint(x: cx, y: rect.minY))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX, y: cy), control: CGPoint(x: cx + rx * pinch, y: cy - ry * pinch))
+            path.addQuadCurve(to: CGPoint(x: cx, y: rect.maxY), control: CGPoint(x: cx + rx * pinch, y: cy + ry * pinch))
+            path.addQuadCurve(to: CGPoint(x: rect.minX, y: cy), control: CGPoint(x: cx - rx * pinch, y: cy + ry * pinch))
+            path.addQuadCurve(to: CGPoint(x: cx, y: rect.minY), control: CGPoint(x: cx - rx * pinch, y: cy - ry * pinch))
+            path.closeSubpath()
+        }
+    }
+}
+
+/// Hardcover silk bookmark ribbon embossed with an editorial four-point star.
+struct FavoriteRibbonMark: View {
+    var width: CGFloat = 15
+    var height: CGFloat = 33
+
+    var body: some View {
+        BookmarkRibbonShape()
+            .fill(LinearGradient(
+                colors: [
+                    Color(red: 0.85, green: 0.29, blue: 0.37),
+                    Color(red: 0.77, green: 0.20, blue: 0.28),
+                    Color(red: 0.62, green: 0.13, blue: 0.20)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ))
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.black.opacity(0.22))
+                    .frame(height: 3)
+            }
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(width: 0.8)
+                    .padding(.leading, 2)
+                    .padding(.bottom, width * 0.2)
+            }
+            .overlay {
+                EditorialSparkShape()
+                    .fill(Color(red: 1.0, green: 0.96, blue: 0.90).opacity(0.92))
+                    .frame(width: width * 0.56, height: width * 0.56)
+                    .offset(y: -height * 0.05)
+            }
+            .clipShape(BookmarkRibbonShape())
+            .frame(width: width, height: height)
+            .shadow(color: Color(red: 0.05, green: 0.07, blue: 0.14).opacity(0.32), radius: 2.5, y: 2)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct CloudDownloadGlyph: View {
+    let downloading: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color(red: 0.055, green: 0.094, blue: 0.204).opacity(0.60))
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.8)
+                }
+            if downloading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white)
+            } else {
+                Image(systemName: "icloud.and.arrow.down")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .shadow(color: .black.opacity(0.22), radius: 3, y: 1.5)
+    }
+}
+
+private struct CoverPressStyle: ButtonStyle {
+    @Binding var pressed: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Observer(isPressed: configuration.isPressed, pressed: $pressed) {
+            configuration.label
+        }
+    }
+
+    private struct Observer<Content: View>: View {
+        let isPressed: Bool
+        @Binding var pressed: Bool
+        let content: () -> Content
+        var body: some View {
+            content()
+                .onChange(of: isPressed) { _, value in pressed = value }
+        }
+    }
+}
+
+private struct ShelfCoverView<Cover: View>: View {
+    let item: ShelfItem
+    let noteCount: Int
+    let label: String
+    let activate: () -> Void
+    @ObservedObject var model: AppModel
+    @ViewBuilder let jacket: () -> Cover
+
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var coverHovered = false
+    @State private var ribbonHovered = false
+    @State private var coverPressed = false
+
+    private var canFavorite: Bool {
+        !item.metadata.archived && (item.document.kind.isBookFile || [.book, .paper].contains(item.metadata.category))
+    }
+
+    private var downloading: Bool {
+        model.shelfDownloads.contains(item.id)
+    }
+
+    var body: some View {
+        let raised = coverHovered && !coverPressed && !reduced
+        let starred = item.isFavorite
+        Button(action: activate) {
+            jacket()
+                .overlay {
+                    if !reduced {
+                        GeometryReader { proxy in
+                            LinearGradient(colors: [.clear, .white.opacity(0.25), .clear],
+                                           startPoint: .leading, endPoint: .trailing)
+                                .frame(width: proxy.size.width * 0.65)
+                                .rotationEffect(.degrees(18))
+                                .scaleEffect(y: 1.5)
+                                .offset(x: proxy.size.width * (coverHovered ? 1.36 : -1.05))
+                                .opacity(coverHovered ? 1 : 0)
+                                .animation(coverHovered ? .easeOut(duration: 0.56) : nil, value: coverHovered)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
+                .background(alignment: .trailing) {
+                    if noteCount > 0 {
+                        ForEach((1...min(2, noteCount)).reversed(), id: \.self) { level in
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(LibraryPalette.surface)
+                                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(LibraryPalette.pine.opacity(0.2)) }
+                                .frame(width: 20)
+                                .padding(.vertical, CGFloat(6 * level))
+                                .offset(x: CGFloat(4 * level))
+                        }
+                    }
+                }
+        }
+        .buttonStyle(CoverPressStyle(pressed: $coverPressed))
+        .accessibilityLabel(label).help(label)
+        .overlay(alignment: .topLeading) {
+            if item.needsCloudDownload {
+                Button {
+                    if model.client != nil && !model.isLocalWorkspace {
+                        model.downloadBookToDevice(item.document)
+                    } else {
+                        activate()
+                    }
+                } label: {
+                    CloudDownloadGlyph(downloading: downloading)
+                        .frame(width: 34, height: 34, alignment: .topLeading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(downloading)
+                .padding(.top, 8).padding(.leading, 13)
+                .help(downloading ? "正在从服务器下载…" : "点击从服务器下载到本机")
+                .accessibilityLabel(downloading ? "正在下载《\(item.title)》" : "从服务器下载《\(item.title)》")
+                .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if canFavorite {
+                let offsetY: CGFloat = starred ? (ribbonHovered && !reduced ? 2 : 0) : (coverHovered ? (ribbonHovered ? -9 : -15) : -35)
+                let opacity: Double = starred ? 1 : (coverHovered ? (ribbonHovered ? 0.96 : 0.72) : 0)
+                Button {
+                    model.toggleFavorite(item.document)
+                } label: {
+                    FavoriteRibbonMark()
+                        .offset(y: offsetY)
+                        .opacity(opacity)
+                        .frame(width: 28, height: 40, alignment: .top)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { ribbonHovered = $0 }
+                .allowsHitTesting(starred || coverHovered)
+                .padding(.trailing, 7)
+                .clipped()
+                .animation(reduced ? nil : .spring(duration: 0.34, bounce: 0.24), value: starred)
+                .animation(reduced ? nil : LibraryMotion.touch, value: coverHovered)
+                .animation(reduced ? nil : LibraryMotion.touch, value: ribbonHovered)
+                .help(starred ? "取消收藏" : "收藏")
+                .accessibilityLabel(starred ? "取消收藏《\(item.title)》" : "收藏《\(item.title)》")
+            }
+        }
+        .contentShape([.interaction, .accessibility], Rectangle())
+        .shadow(color: .black.opacity(raised ? 0.18 : 0), radius: raised ? 10 : 0, y: raised ? 9 : 0)
+        .rotation3DEffect(.degrees(raised ? -13 : 0), axis: (0, 1, 0), anchor: .leading, perspective: 0.48)
+        .offset(y: raised ? -7 : 0)
+        .animation(reduced ? nil : LibraryMotion.turn, value: raised)
+        .inkPress(coverPressed)
+        .onHover { coverHovered = $0 }
+    }
+}
+
+/// Compact inline download & favorite actions for list rows and search results
+/// where 44pt thumbnails are too small for cover corner overlays.
+struct ShelfRowTrailingActions: View {
+    let item: ShelfItem
+    @ObservedObject var model: AppModel
+    let open: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var canFavorite: Bool {
+        !item.metadata.archived && (item.document.kind.isBookFile || [.book, .paper].contains(item.metadata.category))
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if item.needsCloudDownload {
+                let downloading = model.shelfDownloads.contains(item.id)
+                Button {
+                    if model.client != nil && !model.isLocalWorkspace {
+                        model.downloadBookToDevice(item.document)
+                    } else {
+                        open()
+                    }
+                } label: {
+                    Group {
+                        if downloading {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "icloud.and.arrow.down")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(LibraryPalette.muted)
+                        }
+                    }
+                    .frame(width: 34, height: 34).contentShape(Rectangle())
+                }
+                .disabled(downloading)
+                .help(downloading ? "正在从服务器下载…" : "从服务器下载到本机")
+                .accessibilityLabel(downloading ? "正在下载《\(item.title)》" : "从服务器下载《\(item.title)》")
+            }
+            if canFavorite {
+                let starred = item.isFavorite
+                Button { model.toggleFavorite(item.document) } label: {
+                    Image(systemName: starred ? "star.fill" : "star")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(starred ? LibraryPalette.ribbon : LibraryPalette.muted.opacity(0.62))
+                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                        .frame(width: 34, height: 34).contentShape(Rectangle())
+                }
+                .help(starred ? "取消收藏" : "收藏")
+                .accessibilityLabel(starred ? "取消收藏《\(item.title)》" : "收藏《\(item.title)》")
+            }
+        }
+    }
+}
+
 @MainActor struct ShelfEntryAction {
     let item: ShelfItem
     let noteIDs: [String]
+    let model: AppModel?
     let activate: () -> Void
 
-    init(item: ShelfItem, index: ShelfIndex, open: @escaping (ShelfItem) -> Void, expand: @escaping () -> Void) {
+    init(item: ShelfItem, index: ShelfIndex, model: AppModel? = nil, open: @escaping (ShelfItem) -> Void, expand: @escaping () -> Void) {
         self.item = item
+        self.model = model
         noteIDs = index.notebook.attached[item.id] ?? []
         activate = noteIDs.isEmpty ? { open(item) } : expand
     }
@@ -177,24 +462,16 @@ struct BookOutlineAnchor: Hashable {
         else { MovingJacket(book: item) }
     }
 
-    var cover: some View {
-        Button(action: activate) {
-            jacket
-                .background(alignment: .trailing) {
-                    if !noteIDs.isEmpty {
-                        ForEach((1...min(2, noteIDs.count)).reversed(), id: \.self) { level in
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(LibraryPalette.surface)
-                                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(LibraryPalette.pine.opacity(0.2)) }
-                                .frame(width: 20)
-                                .padding(.vertical, CGFloat(6 * level))
-                                .offset(x: CGFloat(4 * level))
-                        }
-                    }
-                }
+    @ViewBuilder var cover: some View {
+        if let model {
+            ShelfCoverView(item: item, noteCount: noteIDs.count, label: label, activate: activate, model: model) {
+                jacket
+            }
+        } else {
+            Button(action: activate) { jacket }
+                .buttonStyle(JacketButtonStyle())
+                .accessibilityLabel(label).help(label)
         }
-        .buttonStyle(JacketButtonStyle())
-        .accessibilityLabel(label).help(label)
     }
 
     @ViewBuilder var disclosure: some View {
@@ -339,13 +616,38 @@ private struct BookOutline<Actions: View>: View {
     }
 
     private var cover: some View {
-        Button(action: collapse) { MovingJacket(book: book) }
-            .accessibilityLabel("收起《\(book.title)》")
-            .help("收起").contextMenu { actions() }.draggable(book.id)
+        Button(action: collapse) {
+            MovingJacket(book: book)
+                .overlay(alignment: .topTrailing) {
+                    if book.isFavorite {
+                        FavoriteRibbonMark()
+                            .padding(.trailing, 12)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if book.needsCloudDownload {
+                        CloudDownloadGlyph(downloading: model.shelfDownloads.contains(book.id))
+                            .padding(.top, 8).padding(.leading, 13)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .accessibilityLabel("收起《\(book.title)》")
+        .help("收起").contextMenu { actions() }.draggable(book.id)
     }
 
     private var controls: some View {
         HStack(spacing: 6) {
+            if !book.metadata.archived && (book.document.kind.isBookFile || [.book, .paper].contains(book.metadata.category)) {
+                let starred = book.isFavorite
+                Button { model.toggleFavorite(book.document) } label: {
+                    Image(systemName: starred ? "star.fill" : "star")
+                        .foregroundStyle(starred ? LibraryPalette.ribbon : LibraryPalette.muted)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .help(starred ? "取消收藏" : "收藏")
+                .accessibilityLabel(starred ? "取消收藏《\(book.title)》" : "收藏《\(book.title)》")
+            }
             Menu { actions() } label: {
                 Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
             }
