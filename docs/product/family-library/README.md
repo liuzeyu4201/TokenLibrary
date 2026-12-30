@@ -14,7 +14,7 @@ Mac 侧栏和 iPhone 底部现有「书架」「文件夹」「笔记」「找�
   - **删除一篇随书笔记**　点笔记右侧的「…」→「删除笔记…」，核对笔记名后选「移入回收站」。也可以在 Mac 上右键点笔记，或在 iPhone 上长按笔记。原书和其他笔记都会保留。删除最后一篇后，点封面会直接开书。7 天内可到「设置」→「回收站」还原，原书仍在时，笔记会回到书下。
 - **文件夹**　进到目录后点「＋」，可导入 PDF 或 Markdown、新建笔记或文件夹。菜单首行显示目标路径，点它可换目录。在书架或笔记页添加时默认存到当前书库根目录。导入后可直接打开或查看位置。导入到指定子目录的资料不再标记为待整理。
 - **笔记**　点一篇笔记即可编辑。在顶栏切换排版、阅读和源码，在「插入」里找图片、公式和流程图。笔记自动保存，右上角显示本机保存状态。按 Ctrl+S 或 ⌘S 可以立即保存。阅读笔记中的引用可以跳回原文。PDF 的高亮和页面备注仍在书内管理。
-- **[图书详情](shelf-details.png)**　从「…」查看作者、路径和进度，修改阅读状态。展开「编辑信息」可更改书目，展开「整理与归档」可重命名文件、设置颜色、加入专题或归档。推荐语随书保留。普通待读资料不会自动加入想读。
+- **[图书详情](shelf-details.png)**　从「…」查看封面、作者、路径与进度，直接继续阅读、单行切换阅读状态并管理随书笔记；点「编辑信息」可改书名、作者与简介，右上角「…」收起文件重命名、移入已有笔记与归档。
 - **EPUB 阅读**　选中段内文字后，用 Mac 底栏或 iPhone 选字菜单高亮、写批注或摘录到笔记。点高亮文字即可改颜色、编辑或删除。点右上角气泡可搜索本书的高亮与批注，再点记录跳回原文。
 - **Mac 分屏笔记**　阅读 EPUB 或 PDF 时点右上角「分屏笔记」或按 ⌃⌘N。可以拖动分隔线，也可以直接在右侧新建或切换随书笔记。选中 EPUB 文字后点「插入原文链接」，在 PDF 中点「链接本页」。点击笔记中的链接，左侧会跳回原句或对应页。
 - **设置**　从齿轮或 Mac 书架的 ⌘, 进入。这里可以切换书库、查看回收站和处理冲突草稿。文件存储、连接与版本信息按需展开。
@@ -166,6 +166,7 @@ Mac 把「我的」展开在左侧，常用书架直接可见。iPhone 使用四
 - [The Christmas World](https://www.awwwards.com/sites/the-christmas-world) 和 [Magical Christmas](https://www.awwwards.com/sites/magical-christmas) 用远近景和雪营造冬季氛围。这里把光源集中在右侧的书屋，左侧深色天空为中文标题留出空间。
 - [Aardvark Book Club](https://www.awwwards.com/sites/aardvark-book-club) 把书当成立体物件。书架在指针悬停时短暂展示书脊和倒影，浏览时维持直立的封面网格。
 - [Obys’ Design Books](https://www.awwwards.com/sites/obys-design-books) 的目录和 [Shopify Editions Winter ’24](https://www.awwwards.com/sites/shopify-editions-winter-24) 的冷色版面提供了层级参考。书架将目录、书名、进度和操作分开排布，以钴蓝标识可操作区域。
+- [Books of Design](https://www.awwwards.com/sites/books-of-design) 与 [Bookshelf · Norstedts](https://www.awwwards.com/inspiration/bookshelf-norstedts) 提供了图书详情的精简排版参考：前置封面、宋体标题与继续阅读动作，将低频整理项收起，随书笔记保持紧凑单行索引。
 - 笔记字色参考 [Soo 的字体试色](https://www.awwwards.com/inspiration/type-tester-glyphs-soo-a-layered-typeface) 和 [Rechroma 的调色器](https://www.awwwards.com/inspiration/color-picker-rechroma)。用 Aa 预览字色，选中项显示对勾。首格黑色恢复默认正文色，其余五格可自定义。打开「编辑色板」后，拖动色轮或明度滑块即可试色，松手自动应用并记住颜色。
 - [Annnimate · Library Filters](https://www.awwwards.com/inspiration/library-filters-annnimate)、[SENAWA · Grid Index Filtering](https://www.awwwards.com/inspiration/grid-index-filtering-senawa) 与 [First December Films · Journal Filters](https://www.awwwards.com/inspiration/journal-filters-first-december-films) 提供了筛选与排序拆分的工具栏参考：左侧宋体标题旁低权重呈现条目数，右侧将排序切换与视图切换收拢为同高度、同圆角的控件组，不引入遮挡封面的悬浮底条或重装饰边框。
 

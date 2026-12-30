@@ -426,7 +426,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 CatalogInspectorView(document: item.document, documents: model.documents, store: model.store,
                                      onChange: model.catalogChanged, onOpen: model.openDocument,
                                      onOpenSource: model.openSource, currentDeviceID: model.deviceId, onEPUBSource: model.openEPUBSource)
-            }.frame(minWidth: 320, idealWidth: 520, minHeight: 430, idealHeight: 610)
+            }.frame(minWidth: 320, idealWidth: 460, minHeight: 400, idealHeight: 540)
         }
     }
 

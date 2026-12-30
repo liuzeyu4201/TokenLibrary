@@ -506,452 +506,366 @@ struct CatalogInspectorView: View {
     var currentDeviceID: String? = nil
     var onEPUBSource: ((LibraryDocument, CatalogExcerpt) -> Void)? = nil
 
+    private static let quickReadingChoices: [ShelfReadingChoice] = [.unread, .wanted, .reading, .finished]
+
     @State private var current: LibraryDocument?
     @Environment(\.dismiss) private var dismiss
-    @State private var form = CatalogInspectorDraft()
-    @State private var navigation = CatalogInspectorNavigation()
-    @State private var confirmLeave = false
-    @State private var confirmReload = false
-    @State private var quote = ""
-    @State private var comment = ""
-    @State private var page = ""
-    @State private var targetNoteID = ""
-    @State private var excerptOperationID = UUID().uuidString.lowercased()
-    @State private var excerptRefreshNeeded = false
-    @State private var relatedTargetID = ""
-    @State private var documentSelection: CatalogDocumentSelectionPurpose?
-    @State private var errorMessage: String?
-    @State private var notice = ""
-    @State private var sourceStates: [String: CatalogSourceState] = [:]
-    @State private var revisionPicker = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var editing = false
     @State private var rename = false
     @State private var filename = ""
-    @State private var recommendation = ""
-    @State private var editingRecommendation = false
     @State private var deletingTopic = false
     @State private var folderPath = ""
+    @State private var errorMessage: String?
+    @State private var sourceStates: [String: CatalogSourceState] = [:]
+    @State private var noteAction: NotebookAction?
+    @State private var noteTrash: LibraryDocument?
+    @State private var refreshedNotes: [LibraryDocument]?
+    @State private var expandedNotes = false
 
     private var doc: LibraryDocument { current ?? document }
     private var inventory: LegacyLibraryInventory? { try? store.legacyLibraryInventory() }
-    private var topics: [LibraryDocument] {
-        let scope = CatalogLibraryScope(documents: documents, inventory: inventory)
-        return documents.filter { $0.state == "active" && $0.isCatalogTopic && scope.contains($0.id, alongside: doc.id) && (!$0.catalog.archived || doc.catalog.topicIDs.contains($0.id)) }
+    private var allDocuments: [LibraryDocument] { refreshedNotes ?? documents }
+    private var bookNotes: [LibraryDocument] {
+        allDocuments.filter { $0.kind == .md && $0.state == "active" && $0.catalog.noteHome == .book(doc.id) }
     }
-    private var notes: [CatalogSelectionCandidate] { CatalogDocumentSelection.candidates(in: documents, source: doc, purpose: .excerptNote, inventory: inventory) }
-    private var sources: [CatalogSelectionCandidate] { CatalogDocumentSelection.candidates(in: documents, source: doc, purpose: .related, inventory: inventory) }
+    private var borderColor: Color { LibraryPalette.muted.opacity(0.18) }
 
     var body: some View {
-        Form {
-            if doc.catalog.archived {
-                Section {
-                    Label("已归档 · 原件和关联仍保留", ink: "archivebox")
-                    Button("恢复整理") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: false) } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if doc.catalog.archived { archivedBanner }
+                heroSection
+                if doc.kind.isBookFile || [.book, .paper].contains(doc.catalog.category) {
+                    readingStatusSection
                 }
-            }
-            overview
-            if doc.kind.isBookFile {
-                BookNotes(book: doc, documents: documents, store: store, onChange: onChange) { requestLeave(.document($0)) }
-            }
-            if doc.kind == .md && !doc.catalog.excerpts.isEmpty { excerptSources }
-            DisclosureGroup(doc.kind == .folder ? "编辑专题" : "编辑信息") {
-                metadataSection
-            }
-            DisclosureGroup(doc.kind == .folder ? "管理专题" : "整理与归档") {
-                organizationSection
-            }
-            if doc.kind != .folder {
                 if doc.kind.isBookFile {
-                    DisclosureGroup("各设备阅读位置") { readingSection }
+                    notesSection
                 }
-                DisclosureGroup("手动摘录") { excerptComposer }
-                DisclosureGroup("引用与关联") {
-                    if doc.kind != .md { excerptSources }
-                    referencesSection
-                }
-                DisclosureGroup("原件与保存状态") { sourceSection }
-            }
-            if !notice.isEmpty {
-                Section {
-                    Text(notice).foregroundStyle(LibraryPalette.muted).accessibilityLabel(notice)
-                    if excerptRefreshNeeded { Button("重新载入资料") { refreshAfterSavedExcerpt() } }
+                if doc.kind == .md && !doc.catalog.excerpts.isEmpty {
+                    excerptSourcesSection
                 }
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .formStyle(.grouped)
-        .fileImporter(isPresented: $revisionPicker, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { result in
-            replacePDFOriginal(result)
-        }
+        .background(LibraryPalette.paper)
+        .foregroundStyle(LibraryPalette.ink)
         .navigationTitle(doc.kind.isBookFile ? "图书详情" : doc.kind == .md ? "笔记详情" : "专题详情")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("完成") { dismiss() }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                overflowMenu
+            }
+        }
         .task(id: doc.parentId) {
             let map = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             folderPath = CatalogDocumentSelection.folderPath(for: doc, byID: map,
                 virtualRoots: CatalogLibraryScope(documents: documents, inventory: inventory).virtualRoots)
         }
+        .task(id: doc.metadataJSON) {
+            if doc.kind == .md && !doc.catalog.excerpts.isEmpty { await refreshSourceStates() }
+        }
+        .onAppear { current = documents.first(where: { $0.id == document.id }) ?? document }
+        .onChange(of: document.id) { _, _ in
+            current = document
+            refreshedNotes = nil
+            expandedNotes = false
+            sourceStates = [:]
+        }
+        .onChange(of: documents) { _, latest in
+            refreshedNotes = nil
+            if let updated = latest.first(where: { $0.id == document.id }) { current = updated }
+        }
+        .sheet(isPresented: $editing) {
+            CatalogQuickEditSheet(document: doc, store: store) { saved in
+                current = saved
+                onChange()
+            }
+        }
+        .sheet(item: $noteAction) { request in
+            NotebookSheet(action: request, documents: allDocuments, store: store, root: noteRoot(for: doc)) { note, created in
+                refreshNotes()
+                if created { leave(.document(note)) }
+            }
+        }
+        .modifier(BookNoteTrash(target: $noteTrash, store: store, onChange: refreshNotes))
         .alert("重命名文件", isPresented: $rename) {
             TextField("文件名", text: $filename)
             Button("取消", role: .cancel) {}
             Button("确定") { perform { _ = try store.renameDocument(id: doc.id, to: filename) } }
-        } message: { Text("保留已填写的显示标题。") }
-        .alert("推荐语", isPresented: $editingRecommendation) {
-            TextField("写一句推荐语", text: $recommendation)
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                let text = recommendation.trimmingCharacters(in: .whitespacesAndNewlines)
-                perform {
-                    _ = try store.updateCatalog(id: doc.id) {
-                        $0.recommendation = text.isEmpty ? nil : text
-                        $0.recommendedAt = text.isEmpty ? nil : Date()
-                    }
-                }
-            }
-        } message: { Text("随书保存，使用同一书库的设备可见。清空后保存即可撤下。") }
+        } message: { Text("不会改动已设置的显示书名。") }
         .confirmationDialog("删除专题？", isPresented: $deletingTopic, titleVisibility: .visible) {
             Button("删除专题，保留资料", role: .destructive) {
                 do { try store.trash(id: doc.id); onChange(); dismiss() }
                 catch { errorMessage = error.localizedDescription }
             }
-        } message: { Text("专题进入回收站。原有文件会保留，旧专题目录中的文件会移到上一级。") }
-        .interactiveDismissDisabled(hasUnsavedInputs)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("完成") { requestLeave(.done) }.buttonStyle(InkButtonStyle())
-            }
-            if hasDraftChanges { ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { saveDraft() }
-                    .buttonStyle(InkButtonStyle(prominent: true))
-                    .disabled(doc.catalog.archived || !hasDraftChanges || doc.state != "active")
-                    .accessibilityLabel("保存资料信息")
-            } }
-        }
-        .confirmationDialog("有尚未保存的输入", isPresented: $confirmLeave, titleVisibility: .visible) {
-            if !hasUnsubmittedExcerpt { Button("保存并继续") { resolveLeave(.save) } }
-            Button("放弃未保存输入", role: .destructive) { resolveLeave(.discard) }
-            Button("继续编辑", role: .cancel) { resolveLeave(.cancel) }
-        } message: {
-            if hasUnsubmittedExcerpt {
-                Text("请先将摘录或评论加入笔记。点“放弃”会丢弃未保存的书目、摘录和评论。")
-            } else {
-                Text("标题、作者、年份等书目信息尚未保存。放弃会丢弃这些表单修改，已保存的摘录和整理操作会保留。")
-            }
-        }
-        .onAppear { receive(documents.first(where: { $0.id == document.id }) ?? document) }
-        .onChange(of: document.id) { _, _ in
-            current = document; loadDraft(); quote = ""; comment = ""; page = ""
-            targetNoteID = ""; relatedTargetID = ""; notice = ""; sourceStates = [:]
-            documentSelection = nil
-            excerptOperationID = UUID().uuidString.lowercased(); excerptRefreshNeeded = false
-        }
-        .onChange(of: documents) { _, latest in
-            if let updated = latest.first(where: { $0.id == document.id }) { receive(updated) }
-        }
-        .task(id: doc.metadataJSON) { await refreshSourceStates() }
-        .task(id: documents) { await refreshSourceStates() }
-        .sheet(item: $documentSelection) { purpose in
-            CatalogDocumentSelectionSheet(purpose: purpose, candidates: purpose == .related ? sources : notes,
-                selectedID: purpose == .related ? relatedTargetID : targetNoteID) { id in
-                    if purpose == .related { relatedTargetID = id }
-                    else { targetNoteID = id }
-                    documentSelection = nil
-                }
-                .id(store.root.path + "/" + doc.id + "/" + purpose.rawValue)
-        }
+        } message: { Text("专题进入回收站。原有文件会保留。") }
         .alert("未能保存", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("知道了", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
-        .alert("重新载入资料信息？", isPresented: $confirmReload) {
-            Button("保留输入", role: .cancel) {}
-            Button("重新载入", role: .destructive) {
-                do {
-                    guard let latest = try store.loadDocument(id: document.id), latest.state == "active" else { throw CatalogError.notFound }
-                    current = latest; loadDraft(); notice = "已载入最新资料信息。"
-                } catch { errorMessage = error.localizedDescription }
-            }
-        } message: { Text("将放弃当前表单中尚未保存的修改，重新显示本机最新信息。已保存的资料不会被更改。") }
     }
 
-    private var overview: some View {
-        let item = ShelfItem(doc)
-        return Section {
-            HStack(spacing: 16) {
-                if doc.kind.isBookFile { Jacket(item: item).frame(width: 80) }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.title).font(.title2.bold()).textSelection(.enabled)
-                    if doc.kind != .folder {
-                        Text(item.byline).foregroundStyle(LibraryPalette.muted)
-                        Label(folderPath, systemImage: "folder").font(.callout)
-                        if let position = item.position { Text(position.summary).font(.callout) }
-                    }
-                }
-            }
-            if !doc.catalog.abstract.isEmpty { Text(doc.catalog.abstract).textSelection(.enabled) }
-            if doc.kind.isBookFile || [.book, .paper].contains(doc.catalog.category) {
-                Picker("阅读状态", selection: Binding(get: { ShelfReadingChoice(doc.catalog) }, set: { choice in
-                    perform { _ = try store.updateCatalog(id: doc.id) { choice.apply(to: &$0) } }
-                })) {
-                    ForEach(ShelfReadingChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.disabled(doc.catalog.archived)
-            }
-            if let text = doc.catalog.recommendation { Text(text).foregroundStyle(LibraryPalette.pine) }
-        }
-    }
-
-    private var metadataSection: some View {
-        Section {
-            inspectorTextField("显示标题（留空使用文件名）", text: $form.metadata.title)
-            if doc.kind != .folder {
-                inspectorField("资料类型") {
-                    Picker("资料类型", selection: $form.metadata.category) {
-                        ForEach(CatalogCategory.allCases.filter { $0 != .topic }, id: \.self) { Text($0.title).tag($0) }
-                    }.labelsHidden().accessibilityLabel("资料类型")
-                }
-                inspectorTextField("作者（用逗号分隔）", text: $form.authors)
-                inspectorTextField("出版年份", text: $form.year)
-                inspectorTextField("出版社 / 期刊 / 会议", text: $form.metadata.publication)
-                inspectorTextField("ISBN", text: $form.metadata.isbn)
-                if form.metadata.category == .paper || !form.metadata.doi.isEmpty {
-                    inspectorTextField("DOI", text: $form.metadata.doi)
-                } else {
-                    DisclosureGroup("其他标识") { inspectorTextField("DOI", text: $form.metadata.doi) }
-                }
-                inspectorTextField("来源网址", text: $form.metadata.sourceURL)
-                inspectorTextField("标签（用逗号分隔）", text: $form.tags)
-                inspectorTextField("摘要或简介", text: $form.metadata.abstract, lines: 3...8)
-            } else {
-                inspectorTextField("专题说明", text: $form.metadata.abstract, lines: 3...8)
-            }
-
-            if hasDraftChanges {
-                Text("资料信息尚未保存；请点“完成”选择保存或放弃后离开。").font(.caption).foregroundStyle(LibraryPalette.muted)
-                Button("重新载入最新信息") { confirmReload = true }
-            }
-        }.disabled(doc.catalog.archived)
-    }
-
-    private var organizationSection: some View {
-        Section {
-            if doc.catalog.inbox && !doc.catalog.archived {
-                Button("移出待整理") { perform { _ = try store.markCatalogOrganized(id: doc.id) } }
+    private var overflowMenu: some View {
+        Menu {
+            if !doc.catalog.archived {
+                Button(doc.kind == .folder ? "编辑专题…" : "编辑信息…") { editing = true }
             }
             if doc.kind != .folder {
-                Button {
-                    filename = FileNames.editingBase(doc.name, kind: doc.kind); rename = true
-                } label: { Label("重命名文件 · " + doc.name, systemImage: "pencil").lineLimit(2) }
-                Picker("颜色", selection: Binding(get: { doc.catalog.shelfColor }, set: { hex in
-                    perform { _ = try store.setShelfColor(id: doc.id, hex: hex) }
-                })) {
-                    ForEach(ShelfSwatch.all, id: \.hex) { Text($0.title).tag(CatalogMetadata.normalizedShelfColor($0.hex)) }
+                Button("重命名文件…") {
+                    filename = FileNames.editingBase(doc.name, kind: doc.kind)
+                    rename = true
                 }
-                if doc.kind.isBookFile || doc.catalog.recommendation != nil || [.book, .paper].contains(doc.catalog.category) {
-                    Button(doc.catalog.recommendation == nil ? "写推荐语…" : "编辑推荐语…") {
-                        recommendation = doc.catalog.recommendation ?? ""
-                        editingRecommendation = true
-                    }.disabled(doc.catalog.archived)
-                }
-            } else {
-                Button("删除专题…", role: .destructive) { deletingTopic = true }.disabled(hasUnsavedInputs)
-            }
-            if doc.kind != .folder {
-                if topics.isEmpty { Text("可在书架筛选菜单中新建专题。").foregroundStyle(LibraryPalette.muted) }
-                ForEach(topics, id: \.id) { topic in
-                    Toggle(topic.catalogTitle + (topic.catalog.archived ? "（已归档）" : ""), isOn: Binding(get: { doc.catalog.topicIDs.contains(topic.id) }, set: { included in
-                        perform { _ = try store.setCatalogTopic(id: doc.id, topicID: topic.id, included: included) }
-                    }))
-                }
-                ForEach(doc.catalog.topicIDs.filter { id in !topics.contains(where: { $0.id == id }) }, id: \.self) { id in
-                    HStack {
-                        Text("专题已删除或尚未载入").foregroundStyle(LibraryPalette.muted).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button("移除关联") { perform { _ = try store.setCatalogTopic(id: doc.id, topicID: id, included: false) } }
-                    }
-                }
-            } else {
-                Text("专题成员通过“加入专题”关联，移出专题不会删除原件。 ").font(.caption).foregroundStyle(LibraryPalette.muted)
             }
             if doc.kind.isBookFile && !doc.catalog.archived {
-                let count = documents.filter { $0.state == "active" && $0.catalog.noteHome == .book(doc.id) }.count
-                if count > 0 {
-                    Text("归档后，\(count) 篇随书笔记仍在这本书中。可先从「随书笔记」移回独立目录。")
-                        .font(.caption).foregroundStyle(LibraryPalette.muted)
+                Button("从笔记文件夹移入…") { noteAction = .attach(doc) }
+            }
+            Divider()
+            if doc.kind == .folder {
+                Button("删除专题…", role: .destructive) { deletingTopic = true }
+            } else if doc.catalog.archived {
+                Button("取消归档") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: false) } }
+            } else {
+                Button("归档") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: true) } }
+            }
+        } label: {
+            InkGlyph(name: "ellipsis.circle").frame(width: 22, height: 22)
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel("更多操作")
+    }
+
+    private var archivedBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "archivebox").foregroundStyle(LibraryPalette.muted)
+            Text("已归档").font(.subheadline.weight(.medium))
+            Spacer(minLength: 0)
+            Button("取消归档") {
+                perform { _ = try store.setCatalogArchived(id: doc.id, archived: false) }
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(LibraryPalette.pine)
+            .frame(minHeight: 36)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private var heroSection: some View {
+        let item = ShelfItem(doc)
+        let meta = heroMeta(for: item)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 16) {
+                if doc.kind.isBookFile {
+                    Jacket(item: item)
+                        .frame(width: 82)
+                        .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
                 }
-            }
-            if !doc.catalog.archived { Button("归档") { perform { _ = try store.setCatalogArchived(id: doc.id, archived: true) } }.disabled(hasUnsavedInputs) }
-            if doc.kind == .pdf && doc.state == "active" && !doc.catalog.archived {
-                Button("更换 PDF 原件") { revisionPicker = true }
-                    .buttonStyle(InkButtonStyle())
-                    .accessibilityLabel("更换 PDF 原件")
-                Text("更换后仍是同一份资料。旧批注和摘录位置会标成待核对，上一份原件不会被覆盖。")
-                    .font(.caption).foregroundStyle(LibraryPalette.muted)
-            }
-        }
-    }
-
-    private func replacePDFOriginal(_ result: Result<[URL], Error>) {
-        let selected: URL
-        switch PDFImportValidation.revisionFile(from: result) {
-        case .failure(let error):
-            errorMessage = error.localizedDescription
-            return
-        case .success(let url):
-            guard let url else { return }
-            selected = url
-        }
-        let access = selected.startAccessingSecurityScopedResource()
-        defer { if access { selected.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try PDFImportValidation.read(url: selected)
-            let outcome = try store.replacePDFOriginal(id: doc.id, data: data, fileName: selected.lastPathComponent)
-            current = outcome.document
-            notice = outcome.reviewMessage
-            onChange()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private var readingSection: some View {
-        Section {
-            if !doc.catalog.readingPositions.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(doc.catalog.readingPositions) { position in
-                        CatalogReadingPositionRow(record: CatalogReadingPositionPresentation(position: position, currentDeviceID: currentDeviceID))
-                    }
-                }.accessibilityElement(children: .contain)
-            }
-            if doc.kind == .pdf {
-                inspectorTextField("页码（从 1 开始）", text: $page)
-                Button("记录阅读位置") {
-                    perform {
-                        guard let value = Int(page), value > 0 else { throw CatalogError.invalidPage }
-                        let hash = try doc.pdfPath.map { try DocumentStore.catalogFileHash(URL(fileURLWithPath: $0)) }
-                        let count = doc.pdfPath.flatMap { PDFDocument(url: URL(fileURLWithPath: $0))?.pageCount }
-                        _ = try store.recordCatalogReadingPosition(id: doc.id, deviceID: "manual", pageIndex: value - 1, totalPages: count, fileHash: hash)
-                    }
-                }
-            }
-        }
-    }
-
-    private var excerptComposer: some View {
-        Section {
-            inspectorTextField("摘录原文（可留空，仅记想法）", text: $quote, lines: 3...8)
-            inspectorTextField("我的评论", text: $comment, lines: 2...6)
-            if doc.kind == .pdf { inspectorTextField("来源页码（可选，从 1 开始）", text: $page) }
-            selectionButton(purpose: .excerptNote)
-            Button(targetNoteID.isEmpty ? "创建阅读笔记" : "加入所选笔记") { addExcerpt() }
-                .disabled((quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                          || (!targetNoteID.isEmpty && !notes.contains { $0.id == targetNoteID }))
-        } header: { Text("摘录与思考") } footer: {
-            Text("加入笔记后会保留原文、评论和来源页码。原件变更后会提示核对位置。")
-        }
-    }
-
-    private var excerptSources: some View {
-        Section("来源摘录") {
-            if doc.catalog.excerpts.isEmpty { Text("这份资料还没有引用摘录。 ").foregroundStyle(LibraryPalette.muted) }
-            ForEach(doc.catalog.excerpts) { excerpt in
-                VStack(alignment: .leading, spacing: 8) {
-                    if !excerpt.quote.isEmpty { Text(excerpt.quote).textSelection(.enabled) }
-                    if !excerpt.comment.isEmpty { Text("我的评论：" + excerpt.comment).foregroundStyle(LibraryPalette.muted) }
-                    Text(excerpt.sourceLabel).font(.caption)
-                    sourceButton(excerpt)
-                }.padding(.vertical, 5)
-            }
-        }
-    }
-
-    @ViewBuilder private var referencesSection: some View {
-        Section("引用此资料的笔记") {
-            let notebook = NotebookIndex(documents)
-            let backlinks = documents.filter {
-                notebook.standalone.contains($0.id) && ($0.catalog.sourceIDs.contains(doc.id) || $0.catalog.excerpts.contains { $0.sourceID == doc.id })
-            }
-            if backlinks.isEmpty { Text("加入阅读笔记后，引用会出现在这里。 ").foregroundStyle(LibraryPalette.muted) }
-            ForEach(backlinks, id: \.id) { item in Button(item.catalogTitle) { requestLeave(.document(item)) } }
-        }
-        Section("相关资料") {
-            ForEach(CatalogRelatedEntry.entries(source: doc, documents: documents)) { entry in
-                HStack {
-                    if let item = entry.document, item.state == "active" {
-                        Button { requestLeave(.document(item)) } label: {
-                            Text(item.catalogTitle).fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else {
-                        VStack(alignment: .leading) {
-                            Text(entry.document?.catalogTitle ?? "资料已删除或尚未载入")
-                            Text(entry.document?.state == "trashed" ? "已在回收站，关联仍保留。" : "原资料当前不可用，仍可移除关联。")
-                                .font(.caption).foregroundStyle(LibraryPalette.muted)
-                        }
-                    }
-                    Spacer()
-                    Button("移除关联") { perform { _ = try store.setCatalogRelated(id: doc.id, targetID: entry.id, included: false) } }
-                        .accessibilityLabel("移除与“\(entry.document?.catalogTitle ?? entry.id)”的关联")
-                }
-            }
-            selectionButton(purpose: .related)
-            Button("添加关联") { perform { _ = try store.setCatalogRelated(id: doc.id, targetID: relatedTargetID, included: true); relatedTargetID = "" } }
-                .disabled(!sources.contains { $0.id == relatedTargetID })
-        }
-    }
-
-    private func selectionButton(purpose: CatalogDocumentSelectionPurpose) -> some View {
-        let selectedID = purpose == .related ? relatedTargetID : targetNoteID
-        let candidate = (purpose == .related ? sources : notes).first { $0.id == selectedID }
-        return Button { documentSelection = purpose } label: {
-            HStack {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(purpose == .related ? "选择资料" : "加入笔记").font(.caption).foregroundStyle(LibraryPalette.muted)
-                    if let candidate { CatalogSelectionCandidateRow(candidate: candidate) }
-                    else if selectedID.isEmpty { Text(purpose == .related ? "搜索并选择相关资料" : "新建阅读笔记") }
-                    else { Text("原选择已不可用，请重新选择").foregroundStyle(LibraryPalette.muted) }
+                    Text(item.title)
+                        .font(.custom("Songti SC Bold", size: 19))
+                        .foregroundStyle(LibraryPalette.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if doc.kind != .folder {
+                        Text(item.byline)
+                            .font(.subheadline)
+                            .foregroundStyle(LibraryPalette.muted)
+                            .lineLimit(2)
+                        if !meta.isEmpty {
+                            Text(meta)
+                                .font(.caption)
+                                .foregroundStyle(LibraryPalette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        if doc.kind.isBookFile {
+                            Button(item.position == nil ? "开始阅读" : "继续阅读") { leave(.document(doc)) }
+                                .buttonStyle(InkButtonStyle(prominent: true))
+                        } else if doc.kind == .md {
+                            Button("打开笔记") { leave(.document(doc)) }
+                                .buttonStyle(InkButtonStyle(prominent: true))
+                        }
+                        if !doc.catalog.archived {
+                            Button(doc.kind == .folder ? "编辑专题" : "编辑信息") { editing = true }
+                                .buttonStyle(InkButtonStyle())
+                        }
+                    }
+                    .padding(.top, 6)
                 }
-                Spacer(minLength: 8)
-                InkGlyph(name: "chevron.right").frame(width: 12, height: 12).foregroundStyle(LibraryPalette.muted)
-            }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
-
-    private var sourceSection: some View {
-        Section("原件与保存状态") {
-            inspectorValue("原文件名", value: doc.catalog.originalFilename.isEmpty ? doc.name : doc.catalog.originalFilename)
-            inspectorValue("本机状态", value: doc.kind.isBookFile ? (doc.originalPath.map { FileManager.default.fileExists(atPath: $0) } == true ? "已保存到本机" : "原件尚未下载") : "正文已保存到本机")
-            inspectorValue("同步状态", value: doc.status.rawValue)
-            if !doc.catalog.sourceURL.isEmpty, let url = URL(string: doc.catalog.sourceURL), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                Link("打开来源网站", destination: url)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text("归档不等于备份成功。同步状态以服务器确认为准。 ").font(.caption).foregroundStyle(LibraryPalette.muted)
+            if !doc.catalog.abstract.isEmpty {
+                Text(doc.catalog.abstract)
+                    .font(.callout)
+                    .foregroundStyle(LibraryPalette.muted)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let text = doc.catalog.recommendation, !text.isEmpty {
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(LibraryPalette.pine)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    /// An explicit vertical field avoids the macOS Form label column taking width
-    /// away from controls in a narrow sheet. The control keeps its own AX label.
-    private func inspectorField<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline).foregroundStyle(LibraryPalette.muted)
-                .fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 3)
-        .accessibilityElement(children: .contain)
+    private func heroMeta(for item: ShelfItem) -> String {
+        var parts: [String] = []
+        if !folderPath.isEmpty { parts.append(folderPath) }
+        if let position = item.position { parts.append(position.summary) }
+        return parts.joined(separator: " · ")
     }
 
-    private func inspectorTextField(_ title: String, text: Binding<String>, lines: ClosedRange<Int> = 1...1) -> some View {
-        inspectorField(title) {
-            TextField("", text: text, axis: lines.upperBound > 1 ? .vertical : .horizontal)
-                .lineLimit(lines).textFieldStyle(.roundedBorder)
-                .accessibilityLabel(title)
+    private var readingStatusSection: some View {
+        let currentChoice = ShelfReadingChoice(doc.catalog)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("阅读状态")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LibraryPalette.muted)
+            HStack(spacing: 4) {
+                ForEach(Self.quickReadingChoices, id: \.self) { choice in
+                    let selected = currentChoice == choice
+                    Button {
+                        guard !doc.catalog.archived, currentChoice != choice else { return }
+                        withAnimation(reduced ? nil : .easeOut(duration: 0.14)) {
+                            perform { _ = try store.updateCatalog(id: doc.id) { choice.apply(to: &$0) } }
+                        }
+                    } label: {
+                        Text(choice.rawValue)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? LibraryPalette.pine : LibraryPalette.muted)
+                            #if os(iOS)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            #else
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            #endif
+                            .background(selected ? LibraryPalette.surface : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .shadow(color: selected ? .black.opacity(0.08) : .clear, radius: 2, y: 1)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(doc.catalog.archived)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(4)
+            .background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .opacity(doc.catalog.archived ? 0.6 : 1)
         }
     }
 
-    private func inspectorValue(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.subheadline).foregroundStyle(LibraryPalette.muted)
-            Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    private var notesSection: some View {
+        let notes = bookNotes
+        let limit = 5
+        let visible = expandedNotes ? notes : Array(notes.prefix(limit))
+        let hiddenCount = max(0, notes.count - visible.count)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(notes.isEmpty ? "随书笔记" : "随书笔记 · \(notes.count) 篇")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(LibraryPalette.muted)
+                Spacer(minLength: 0)
+                if !doc.catalog.archived {
+                    Button {
+                        noteAction = .create(.book(doc.id), directory: false)
+                    } label: {
+                        Label("新建笔记", systemImage: "plus")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(LibraryPalette.pine)
+                            .frame(minHeight: 34)
+                            .padding(.horizontal, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            VStack(spacing: 0) {
+                if notes.isEmpty {
+                    Text(doc.catalog.archived ? "这本书还没有随书笔记。" : "还没有随书笔记，点右上角「新建笔记」开始记录。")
+                        .font(.callout)
+                        .foregroundStyle(LibraryPalette.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, note in
+                        BookNoteRow(note: note, action: $noteAction, trash: $noteTrash, open: { leave(.document($0)) }) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.subheadline)
+                                    .foregroundStyle(LibraryPalette.pine)
+                                    .frame(width: 18)
+                                Text(note.catalogTitle)
+                                    .font(.body)
+                                    .foregroundStyle(LibraryPalette.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.leading, 14)
+                            .padding(.trailing, 4)
+                        }
+                        .buttonStyle(.plain)
+                        if index + 1 < visible.count || notes.count > limit {
+                            Divider().padding(.leading, 42)
+                        }
+                    }
+                    if notes.count > limit {
+                        Button {
+                            withAnimation(reduced ? nil : .easeOut(duration: 0.16)) {
+                                expandedNotes.toggle()
+                            }
+                        } label: {
+                            Text(expandedNotes ? "收起" : "展开其余 \(hiddenCount) 篇")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(LibraryPalette.pine)
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .background(LibraryPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(borderColor, lineWidth: 1))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 3)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title).accessibilityValue(value)
+    }
+
+    private var excerptSourcesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("来源摘录")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LibraryPalette.muted)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(doc.catalog.excerpts.enumerated()), id: \.element.id) { index, excerpt in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !excerpt.quote.isEmpty {
+                            Text(excerpt.quote).font(.callout).textSelection(.enabled)
+                        }
+                        if !excerpt.comment.isEmpty {
+                            Text(excerpt.comment).font(.caption).foregroundStyle(LibraryPalette.muted)
+                        }
+                        HStack {
+                            Text(excerpt.sourceLabel).font(.caption).foregroundStyle(LibraryPalette.muted)
+                            Spacer(minLength: 8)
+                            sourceButton(excerpt)
+                        }
+                    }
+                    .padding(14)
+                    if index + 1 < doc.catalog.excerpts.count { Divider().padding(.leading, 14) }
+                }
+            }
+            .background(LibraryPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(borderColor, lineWidth: 1))
+        }
     }
 
     @ViewBuilder private func sourceButton(_ excerpt: CatalogExcerpt) -> some View {
@@ -959,38 +873,20 @@ struct CatalogInspectorView: View {
         if let source = documents.first(where: { $0.id == excerpt.sourceID && $0.state == "active" }) {
             Button(state.title) {
                 if excerpt.epub != nil, onEPUBSource != nil, state == .available || state == .needsDownload {
-                    requestLeave(.epub(source, excerpt))
-                } else if onOpenSource != nil, state == .available { requestLeave(.source(source, excerpt.pageIndex, excerpt.fileHash)) }
-                else { requestLeave(.document(source)) }
-            }.disabled(state == .checking)
-            if state == .fileChanged || state == .unverifiedVersion { Text("保留摘录文字；请核对原文件的对应位置。 ").font(.caption).foregroundStyle(.orange) }
-        } else { Label(state.title, ink: "link.badge.plus").font(.caption).foregroundStyle(LibraryPalette.muted) }
-    }
-
-    private var hasDraftChanges: Bool { form.isDirty }
-    private var hasUnsubmittedExcerpt: Bool { !quote.isEmpty || !comment.isEmpty }
-    private var hasUnsavedInputs: Bool { hasDraftChanges || hasUnsubmittedExcerpt }
-
-    private func receive(_ latest: LibraryDocument) {
-        let dirty = hasDraftChanges
-        current = latest
-        if !dirty { loadDraft() }
-        else if latest.catalog != form.baseline {
-            notice = "资料有新的已保存信息；你的表单输入仍保留，保存时会合并未冲突的字段。"
+                    leave(.epub(source, excerpt))
+                } else if onOpenSource != nil, state == .available {
+                    leave(.source(source, excerpt.pageIndex, excerpt.fileHash))
+                } else {
+                    leave(.document(source))
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(LibraryPalette.pine)
+            .disabled(state == .checking)
+        } else {
+            Text(state.title).font(.caption).foregroundStyle(LibraryPalette.muted)
         }
-    }
-
-    private func loadDraft() { form = CatalogInspectorDraft(doc.catalog) }
-
-    private func requestLeave(_ destination: CatalogInspectorDestination) {
-        if let immediate = navigation.request(destination, dirty: hasUnsavedInputs) { leave(immediate) }
-        else { confirmLeave = true }
-    }
-
-    private func resolveLeave(_ decision: CatalogInspectorNavigation.Decision) {
-        do {
-            if let destination = try navigation.resolve(decision, save: persistDraft) { leave(destination) }
-        } catch { errorMessage = error.localizedDescription }
     }
 
     private func leave(_ destination: CatalogInspectorDestination) {
@@ -1014,47 +910,102 @@ struct CatalogInspectorView: View {
         } catch { errorMessage = "无法核对来源文件：\(error.localizedDescription)" }
     }
 
-    private func persistDraft() throws {
-        current = try form.save(id: doc.id, kind: doc.kind, store: store)
+    private func refreshNotes() {
+        refreshedNotes = try? store.listDocuments(includeBodies: false)
         onChange()
-        notice = "资料信息已保存到本机。"
     }
 
-    private func saveDraft() {
-        do { try persistDraft() }
-        catch { errorMessage = error.localizedDescription }
+    private func noteRoot(for book: LibraryDocument) -> String {
+        (try? store.noteRoot(for: book.id)) ?? ""
     }
 
-    private func addExcerpt() {
-        // Stale queued clicks after a successful save must not start a new write.
-        guard !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        do {
-            let result = try CatalogActionFeedback.save({
-                let trimmed = page.trimmingCharacters(in: .whitespacesAndNewlines)
-                let pageNumber = Int(trimmed)
-                guard trimmed.isEmpty || (pageNumber ?? 0) > 0 else { throw CatalogError.invalidPage }
-                if targetNoteID.isEmpty {
-                    return try store.createCatalogNote(sourceID: doc.id, quote: quote, comment: comment, pageIndex: pageNumber.map { $0 - 1 }, insideBook: doc.kind.isBookFile, noteID: excerptOperationID)
-                }
-                return try store.appendCatalogExcerpt(noteID: targetNoteID, sourceID: doc.id, quote: quote, comment: comment, pageIndex: pageNumber.map { $0 - 1 }, excerptID: excerptOperationID)
-            }, refresh: { try reloadAfterExcerpt() })
-            quote = ""; comment = ""; excerptOperationID = UUID().uuidString.lowercased()
-            excerptRefreshNeeded = result.refreshError != nil
-            notice = "已保存到“\(result.value.catalogTitle)”。"
-            if let error = result.refreshError { notice += "资料详情刷新未完成：\(error) 不必重复保存，可重新载入。" }
-            requestLeave(.document(result.value))
-        } catch { errorMessage = error.localizedDescription }
-    }
-    private func reloadAfterExcerpt() throws {
-        guard let latest = try store.loadDocument(id: document.id) else { throw CatalogError.notFound }
-        receive(latest); onChange()
-    }
-    private func refreshAfterSavedExcerpt() {
-        do { try reloadAfterExcerpt(); excerptRefreshNeeded = false; notice = "摘录已保存，资料详情已刷新。" }
-        catch { notice = "摘录已保存，资料详情仍无法刷新：\(error.localizedDescription) 不必重复保存。" }
-    }
     private func perform(_ action: () throws -> Void) {
-        do { try action(); if let latest = try store.loadDocument(id: document.id) { receive(latest) }; onChange() }
-        catch { errorMessage = error.localizedDescription }
+        do {
+            try action()
+            if let latest = try store.loadDocument(id: document.id) { current = latest }
+            onChange()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct CatalogQuickEditSheet: View {
+    let document: LibraryDocument
+    let store: DocumentStore
+    let onSaved: (LibraryDocument) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var form: CatalogInspectorDraft
+    @State private var errorMessage: String?
+
+    init(document: LibraryDocument, store: DocumentStore, onSaved: @escaping (LibraryDocument) -> Void) {
+        self.document = document
+        self.store = store
+        self.onSaved = onSaved
+        _form = State(initialValue: CatalogInspectorDraft(document.catalog))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    field(document.kind == .folder ? "专题名称" : document.kind.isBookFile ? "书名" : "标题") {
+                        TextField("留空使用文件名", text: $form.metadata.title)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    if document.kind.isBookFile {
+                        field("作者") {
+                            TextField("多位作者可用顿号或逗号分隔", text: $form.authors)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    }
+                    field(document.kind == .folder ? "专题说明" : "简介（选填）") {
+                        TextField("写一两句备注…", text: $form.metadata.abstract, axis: .vertical)
+                            .lineLimit(3...6)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+                .padding(20)
+            }
+            .background(LibraryPalette.paper)
+            .interactiveDismissDisabled(form.isDirty)
+            .navigationTitle(document.kind == .folder ? "编辑专题" : "编辑信息")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .buttonStyle(InkButtonStyle(prominent: true))
+                        .disabled(!form.isDirty || document.catalog.archived || document.state != "active")
+                }
+            }
+            .alert("未能保存", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button("知道了", role: .cancel) { errorMessage = nil }
+            } message: { Text(errorMessage ?? "") }
+        }
+        .frame(minWidth: 320, idealWidth: 420, minHeight: 260, idealHeight: 340)
+    }
+
+    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.subheadline.weight(.medium)).foregroundStyle(LibraryPalette.muted)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func save() {
+        do {
+            let saved = try form.save(id: document.id, kind: document.kind, store: store)
+            onSaved(saved)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }
