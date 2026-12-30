@@ -10,6 +10,7 @@ import { guardListSelection, updateRichDocument } from './rich-updates.js';
 import { linkSchema } from '@milkdown/kit/preset/commonmark';
 import { bindToolbar, showMode, observeRichEditor, applyFormat } from './toolbar.js';
 import { blockDrag } from './block-drag.js';
+import { configureTextColor } from './text-color.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
@@ -465,6 +466,7 @@ async function start() {
     [Crepe.Feature.Latex]: {katexOptions:{trust:false, maxExpand:1000}},
   }});
   configureImageDescriptions(crepe.editor);
+  configureTextColor(crepe.editor);
   crepe.editor.config(ctx => {
     ctx.update(linkSchema.key, previous => context => {
       const schema=previous(context);

@@ -1,6 +1,8 @@
 import { $prose, callCommand } from '@milkdown/kit/utils';
 import { Plugin } from '@milkdown/kit/prose/state';
 import { editorViewCtx } from '@milkdown/kit/core';
+import { applyTextColor, selectionColor } from './text-color.js';
+import { bindColors, closeColors, updateColor } from './color-picker.js';
 import {
   toggleStrongCommand, toggleEmphasisCommand, wrapInHeadingCommand,
   wrapInBulletListCommand, liftListItemCommand,
@@ -34,6 +36,7 @@ function activeFormats(state) {
 
 function updateFormats(state) {
   const active = activeFormats(state);
+  updateColor(selectionColor(state));
   for (const button of buttons) {
     const pressed = String(active[button.dataset.command]);
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
@@ -41,6 +44,10 @@ function updateFormats(state) {
 }
 
 export function observeRichEditor(editor, onEdit) {
+  bindColors(color => {
+    if (!editMode.checked || editMode.disabled) return;
+    editor.action(ctx => applyTextColor(ctx.get(editorViewCtx), color));
+  });
   editor.use($prose(() => new Plugin({
     view(view) {
       if (editMode.checked) updateFormats(view.state);
@@ -61,6 +68,8 @@ export function showMode(mode, readOnly, editor) {
     input.disabled = readOnly;
   }
   formatTools.hidden = mode === 'read';
+  document.getElementById('color-trigger').hidden = mode !== 'edit';
+  closeColors();
   insertMenu.open = false;
   // In source mode these buttons insert Markdown syntax, not toggle marks.
   if (mode === 'edit' && editor) {

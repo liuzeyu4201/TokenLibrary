@@ -91,13 +91,21 @@ extension DocumentStore {
         var stack: [any Markup] = [Document(parsing: prefix)]
         while let block = stack.popLast() {
             if let paragraph = block as? Paragraph {
-                let text = paragraph.plainText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let text = Self.previewText(paragraph).split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 if !text.isEmpty { return text }
             } else {
                 stack.append(contentsOf: block.children.reversed())
             }
         }
         return nil
+    }
+
+    // Swift Markdown includes inline HTML in plainText. Omit the formatting
+    // tags on the shelf, but keep the same characters inside literal code.
+    private static func previewText(_ item: any Markup) -> String {
+        if item is InlineHTML { return "" }
+        if item is any InlineContainer { return item.children.map(previewText).joined() }
+        return (item as? any InlineMarkup)?.plainText ?? ""
     }
 
     public func noteRoot(for id: String) throws -> String {

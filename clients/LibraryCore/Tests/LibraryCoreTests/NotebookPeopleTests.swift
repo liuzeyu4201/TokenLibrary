@@ -60,6 +60,8 @@ final class NotebookPeopleTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(try store.notePreview(id: note.id))
         _ = try store.updateMarkdown(id: note.id, markdown: "# 回访\n\n- 去[河边](tokenlibrary://document/test)走走\n\n下一段")
         XCTAssertEqual(try store.notePreview(id: note.id), "去河边走走")
+        _ = try store.updateMarkdown(id: note.id, markdown: #"去<span style="color:#3069D6">**河边**</span>走走，记下 `</span>`"#)
+        XCTAssertEqual(try store.notePreview(id: note.id), "去河边走走，记下 `</span>`")
         try store.trash(id: note.id)
         XCTAssertNil(try store.notePreview(id: note.id))
     }

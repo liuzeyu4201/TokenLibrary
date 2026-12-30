@@ -268,7 +268,14 @@ struct EditorWebContent: ViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler {
-        static let handlers=["tlSave","tlReady","tlAttachment","tlOpenLink"]
+        static let handlers=["tlSave","tlReady","tlAttachment","tlOpenLink","tlTextPalette"]
+        private static let paletteKey = "editor.textPalette"
+        static func textPalette(_ payload: Any?) -> [String]? {
+            guard let colors = payload as? [String], colors.count == 5,
+                  colors.allSatisfy({ $0.utf8.count == 7 && $0.first == "#" && $0.dropFirst().allSatisfy(\.isHexDigit) })
+            else { return nil }
+            return colors
+        }
         weak var webView:WKWebView?
         var observedMarkdown:String
         let host:EditorHostState
@@ -329,6 +336,9 @@ struct EditorWebContent: ViewRepresentable {
                 let loaded=try host.markdownForLoad(),initialReadOnly=readOnly,initialSearch=searchText
                 observedMarkdown=loaded
                 var script=EditorScript.setMarkdown(loaded)+";window.tlSetReadOnly(\(initialReadOnly ? "true" : "false"));"
+                if let colors = Self.textPalette(UserDefaults.standard.stringArray(forKey: Self.paletteKey)) {
+                    script += "window.tlSetTextPalette(\(Self.json(colors)));"
+                }
                 if !initialSearch.isEmpty { script += "window.tlFind(\(Self.json(initialSearch)));" }
                 evaluate(script) { [weak self] error in
                     guard let self,!self.detached else { return }
@@ -425,6 +435,9 @@ struct EditorWebContent: ViewRepresentable {
         func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
             guard !detached,host.isCurrent(attempt),message.frameInfo.isMainFrame,message.webView === webView else { return }
             switch message.name {
+            case "tlTextPalette":
+                guard ready, let colors = Self.textPalette(message.body) else { return }
+                UserDefaults.standard.set(colors, forKey: Self.paletteKey)
             case "tlReady":
                 initializeReadyPage { [weak self] script,completion in
                     guard let view=self?.webView else { completion(CocoaError(.fileReadUnknown));return }

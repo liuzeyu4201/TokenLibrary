@@ -5,6 +5,15 @@ import Foundation
 
 @MainActor
 final class EditorHostLifecycleTests: XCTestCase {
+    func testTextPaletteAcceptsOnlyFiveHexColors() {
+        let colors = ["#CF394B", "#B9620B", "#13845F", "#3069D6", "#8750c3"]
+        XCTAssertEqual(EditorWebContent.Coordinator.textPalette(colors), colors)
+        XCTAssertNil(EditorWebContent.Coordinator.textPalette(Array(colors.dropLast())))
+        XCTAssertNil(EditorWebContent.Coordinator.textPalette(colors + ["#445566"]))
+        XCTAssertNil(EditorWebContent.Coordinator.textPalette(["#GGGGGG"] + colors.dropFirst()))
+        XCTAssertNil(EditorWebContent.Coordinator.textPalette(["red", "black", "white", "green", "blue"]))
+    }
+
     private func store(body:String="original") throws -> DocumentStore {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("editor-host-"+UUID().uuidString)
         let store=try DocumentStore(directory:root)
