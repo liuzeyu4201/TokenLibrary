@@ -9,6 +9,10 @@ struct ShelfItem: Identifiable, Sendable {
     let position: CatalogReadingPosition?
     let available: Bool
     var id: String { document.id }
+    var createdAt: Date? { metadata.importedAt }
+    var lastReadAt: Date? {
+        position?.updatedAt ?? metadata.readingPositions.map(\.updatedAt).max()
+    }
     var byline: String {
         if !metadata.authors.isEmpty { return metadata.authors.joined(separator: "、") }
         return document.kind.isBookFile ? document.kind.formatLabel : "笔记"
@@ -67,6 +71,24 @@ struct ShelfIndex: Sendable {
         case .topic(let id):
             items.values.filter { notebook.homes[$0.id]?.kind != .book && !$0.metadata.archived && $0.document.kind != .folder && $0.metadata.topicIDs.contains(id) }
                 .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
+
+    func results(for filter: ShelfFilter, sortedBy sort: ShelfSort, ascending: Bool = false) -> [ShelfItem] {
+        results(for: filter).sorted { left, right in
+            let primaryLeft = sort == .createdAt ? left.createdAt : left.lastReadAt
+            let primaryRight = sort == .createdAt ? right.createdAt : right.lastReadAt
+            if (primaryLeft == nil) != (primaryRight == nil) { return primaryLeft != nil }
+            if let a = primaryLeft, let b = primaryRight, a != b {
+                return ascending ? a < b : a > b
+            }
+            if sort == .lastReadAt {
+                if (left.createdAt == nil) != (right.createdAt == nil) { return left.createdAt != nil }
+                if let a = left.createdAt, let b = right.createdAt, a != b { return a > b }
+            }
+            let titleOrder = left.title.localizedStandardCompare(right.title)
+            if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+            return left.id < right.id
         }
     }
 
@@ -248,10 +270,8 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     @State private var newTopic = false
     @State private var choosingFolder = false
     @State private var destinationQuery = ""
-    @State private var advanced = false
-    @State private var custom: CatalogViewFilters?
-    @State private var sort = CatalogSort.title
-    @State private var filtered: [ShelfItem]?
+    @AppStorage(ShelfSort.preference) private var sort = ShelfSort.createdAt
+    @AppStorage(ShelfSort.ascendingPreference) private var sortAscending = false
     @AppStorage("library.bookList") private var listMode = false
     @AppStorage(ShelfScene.preference) private var scene = ShelfScene.snow
     @State private var details: ShelfItem?
@@ -361,7 +381,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
         .onChange(of: people.unlocked) { if !people.unlocked { peopleQuery = ""; people.selected = nil } }
         .onChange(of: active) { if !active { focused = false } }
         #if os(macOS)
-        .focusedSceneValue(\.activeShelf, active && details == nil && !creatingFolder && !newTopic && !advanced && !choosingFolder
+        .focusedSceneValue(\.activeShelf, active && details == nil && !creatingFolder && !newTopic && !choosingFolder
             ? ShelfActions(navigate: navigate, search: {
                 searching = true
                 focused = true
@@ -381,16 +401,6 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             }
         }
         .sheet(isPresented: $choosingFolder) { destinationPicker }
-        .sheet(isPresented: $advanced) {
-            CatalogFilterSheet(initial: custom ?? CatalogViewFilters(), initialSort: sort,
-                               tags: Array(Set(index.items.values.flatMap { $0.metadata.tags })).sorted()) { next, order in
-                filtered = nil
-                filter = .all
-                custom = next
-                sort = order
-                advanced = false
-            }
-        }
         .alert("新建专题", isPresented: $newTopic) {
             TextField("专题名称", text: $topicName)
             Button("取消", role: .cancel) {}
@@ -506,7 +516,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             ScrollView {
                 VStack(spacing: 3) {
                     ForEach(ShelfTab.allCases, id: \.self) { row($0) }
-                    ReadingRail(index: index, current: route == .books && !hasQuery && custom == nil ? filter : nil) { value in
+                    ReadingRail(index: index, current: route == .books && !hasQuery ? filter : nil) { value in
                         navigate(.books)
                         choose(value)
                     }
@@ -719,33 +729,36 @@ struct FamilyShelf<Add: View, Actions: View>: View {
     private func choose(_ value: ShelfFilter) {
         expandedBook = nil
         filter = value
-        custom = nil
-        filtered = nil
     }
 
     @ViewBuilder private var filterMenu: some View {
         ForEach([ShelfFilter.all, .reading, .wanted, .finished, .downloaded], id: \.self) { value in
             Button { choose(value) } label: {
-                if filter == value && custom == nil { Label(value.title(in: index), systemImage: "checkmark") }
+                if filter == value { Label(value.title(in: index), systemImage: "checkmark") }
                 else { Text(value.title(in: index)) }
             }
         }
         Divider()
         Menu("专题") {
             ForEach(index.topics) { topic in
-                Button(topic.title) { choose(.topic(topic.id)) }
+                Button { choose(.topic(topic.id)) } label: {
+                    if filter == .topic(topic.id) { Label(topic.title, systemImage: "checkmark") }
+                    else { Text(topic.title) }
+                }
             }
+            if !index.topics.isEmpty { Divider() }
             Button("新建专题…") { topicName = ""; newTopic = true }
         }
-        if !index.inbox.isEmpty { Button("待整理") { choose(.inbox) } }
-        Button("归档") { choose(.archived) }
-        Button("更多筛选与排序…") { advanced = true }
-    }
-
-    private var advancedRequest: CatalogWorkspaceSearchRequest? {
-        guard let custom, route == .books, active, revision == model.shelfRevision else { return nil }
-        return CatalogWorkspaceSearchRequest(workspacePath: model.store.root.path, documents: model.documents.filter { index.notebook.homes[$0.id]?.kind != .book && !$0.isNoteDirectory },
-            query: custom.query(section: custom.section, text: "", topicID: nil), sort: sort)
+        if !index.inbox.isEmpty {
+            Button { choose(.inbox) } label: {
+                if filter == .inbox { Label("待整理", systemImage: "checkmark") }
+                else { Text("待整理") }
+            }
+        }
+        Button { choose(.archived) } label: {
+            if filter == .archived { Label("归档", systemImage: "checkmark") }
+            else { Text("归档") }
+        }
     }
 
     @ViewBuilder private func content(small: Bool, width: CGFloat) -> some View {
@@ -783,40 +796,46 @@ struct FamilyShelf<Add: View, Actions: View>: View {
             NotebookBrowser(model: model, shelf: index, wide: width >= 660, folder: $noteFolder,
                             action: $noteAction, inspect: { details = $0 })
         } else {
-            let request = advancedRequest
-            let items = custom == nil ? index.results(for: filter) : (filtered ?? [])
+            let items = index.results(for: filter, sortedBy: sort, ascending: sortAscending)
+            let isTopic: Bool = if case .topic = filter { true } else { false }
             VStack(alignment: .leading, spacing: small ? 16 : 22) {
-                if custom == nil, filter == .all {
+                if filter == .all {
                     spotlight(width: width).printEntrance()
                 }
-                HStack(spacing: 12) {
-                    Menu { filterMenu } label: {
-                        HStack(spacing: 7) {
-                            Text(custom == nil ? filter.title(in: index) : "已筛选").font(shelfHeading(small ? 20 : 24)).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption)
-                        }.frame(minHeight: 44)
-                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityHint("筛选藏书")
-                    if case .topic(let id) = filter {
-                        Button("编辑专题") { details = index.items[id] }.foregroundStyle(LibraryPalette.pine)
+                HStack(spacing: small ? 8 : 12) {
+                    HStack(spacing: small ? 6 : 10) {
+                        Menu { filterMenu } label: {
+                            HStack(spacing: 7) {
+                                Text(filter.title(in: index)).font(shelfHeading(small ? 20 : 24)).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.caption)
+                            }.frame(minHeight: 44)
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityHint("切换藏书视图")
+                        if items.isEmpty || width >= (isTopic ? 460 : 420) {
+                            Text("\(items.count) 项").inkNumber(items.count).foregroundStyle(LibraryPalette.muted)
+                                .font(.callout).lineLimit(1).fixedSize()
+                        } else if !isTopic && width >= 370 {
+                            Text("\(items.count)").inkNumber(items.count).foregroundStyle(LibraryPalette.muted)
+                                .font(.callout).lineLimit(1).fixedSize()
+                        }
+                        if case .topic(let id) = filter {
+                            Button("编辑专题") { details = index.items[id] }
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(LibraryPalette.pine)
+                                .lineLimit(1).fixedSize()
+                        }
                     }
-                    Spacer(minLength: 0)
-                    if width >= 340 || items.isEmpty {
-                        Text("\(items.count) 项").inkNumber(items.count).foregroundStyle(LibraryPalette.muted).font(.callout)
-                    }
-                    if filter != .archived && filter != .inbox && !items.isEmpty {
-                        ShelfLayoutPicker(list: $listMode)
+                    Spacer(minLength: 4)
+                    if !items.isEmpty {
+                        HStack(spacing: 8) {
+                            ShelfSortPicker(sort: $sort, ascending: $sortAscending, compact: width < (isTopic ? 580 : 520))
+                            if filter != .archived && filter != .inbox {
+                                ShelfLayoutPicker(list: $listMode)
+                            }
+                        }
                     }
                 }
-                if let custom {
-                    HStack {
-                        Text([custom.section.title, custom.summary, sort.title].filter { !$0.isEmpty }.joined(separator: " · "))
-                        Spacer()
-                        Button("清除") { choose(.all) }
-                    }.font(.callout).foregroundStyle(LibraryPalette.pine)
-                }
-                if custom != nil && filtered == nil { ProgressView() }
-                else if items.isEmpty {
-                    if custom != nil || filter != .all { emptyShelf }
+                if items.isEmpty {
+                    if filter != .all { emptyShelf }
                 } else if listMode || filter == .archived || filter == .inbox {
                     BookGrid(items: items, index: index, model: model, width: width, columns: 1,
                              spacing: 10, expanded: $expandedBook, open: { open($0) }, actions: bookMenu) { entry in
@@ -825,11 +844,6 @@ struct FamilyShelf<Add: View, Actions: View>: View {
                 } else {
                     grid(items, small: small, width: width)
                 }
-            }
-            .task(id: request) {
-                guard let request, let response = await CatalogWorkspaceSearchResult.load(request, store: model.store),
-                      request == advancedRequest, !Task.isCancelled else { return }
-                filtered = response.documents.compactMap { index.items[$0.id] }
             }
         }
     }
@@ -852,7 +866,7 @@ struct FamilyShelf<Add: View, Actions: View>: View {
 
     private var emptyShelf: some View {
         let notes = route == .notes
-        let all = filter == .all && custom == nil
+        let all = filter == .all
         return VStack(spacing: 12) {
             Image(systemName: route.label.1).font(.largeTitle).foregroundStyle(LibraryPalette.pine)
             Text(notes ? "还没有笔记" : all ? "还没有藏书" : "没有符合条件的资料").font(shelfHeading(22))

@@ -251,6 +251,184 @@ struct ReadingRail: View {
     }
 }
 
+enum ShelfSort: String, CaseIterable, Sendable {
+    static let preference = "library.shelfSort"
+    static let ascendingPreference = "library.shelfSortAscending"
+    case createdAt, lastReadAt
+
+    var label: String {
+        switch self {
+        case .createdAt: "创建时间"
+        case .lastReadAt: "最后阅读时间"
+        }
+    }
+
+    var compactLabel: String {
+        switch self {
+        case .createdAt: "创建时间"
+        case .lastReadAt: "最后阅读"
+        }
+    }
+
+    func orderLabel(ascending: Bool) -> String {
+        switch (self, ascending) {
+        case (.createdAt, false): "最新创建在前"
+        case (.createdAt, true): "最早创建在前"
+        case (.lastReadAt, false): "最近阅读在前"
+        case (.lastReadAt, true): "最早阅读在前"
+        }
+    }
+}
+
+/// Editorial sort switcher paired visually with `ShelfLayoutPicker`.
+/// Wide screens expose both options for one-click switching (tapping the active
+/// pill flips direction); compact and accessibility layouts fold into a matching pill menu.
+struct ShelfSortPicker: View {
+    @Binding var sort: ShelfSort
+    @Binding var ascending: Bool
+    let compact: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Namespace private var selection
+    @State private var hovered: ShelfSort?
+
+    private var collapsed: Bool { compact || typeSize.isAccessibilitySize }
+
+    var body: some View {
+        if collapsed {
+            compactMenu
+        } else {
+            inlineSegmented
+        }
+    }
+
+    private func select(_ option: ShelfSort) {
+        if sort == option {
+            ascending.toggle()
+        } else {
+            sort = option
+            ascending = false
+        }
+    }
+
+    private var inlineSegmented: some View {
+        HStack(spacing: 2) {
+            ForEach(ShelfSort.allCases, id: \.self) { option in
+                segment(option)
+            }
+        }
+        .padding(.horizontal, 3)
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(LibraryPalette.panel)
+                .frame(height: 36)
+        }
+        .animation(reduced ? nil : LibraryMotion.touch, value: sort)
+        .animation(reduced ? nil : LibraryMotion.touch, value: ascending)
+    }
+
+    private func segment(_ option: ShelfSort) -> some View {
+        let active = sort == option
+        let isHovered = hovered == option && !active
+        return Button { select(option) } label: {
+            HStack(spacing: 5) {
+                Text(option.label)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                if active {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .rotationEffect(.degrees(ascending ? 180 : 0))
+                        .opacity(0.84)
+                        .transition(reduced ? .opacity : .scale(scale: 0.72).combined(with: .opacity))
+                }
+            }
+            .foregroundStyle(active ? LibraryPalette.pine : (isHovered ? LibraryPalette.ink : LibraryPalette.muted))
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background {
+                if active {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LibraryPalette.surface)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(LibraryPalette.ink.opacity(0.07), lineWidth: 0.5)
+                        }
+                        .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+                        .matchedGeometryEffect(id: "shelfSort", in: selection)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LibraryPalette.surface.opacity(0.45))
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .onHover { inside in
+            hovered = inside ? option : (hovered == option ? nil : hovered)
+        }
+        .help(active
+              ? "当前按\(option.label)排序（\(option.orderLabel(ascending: ascending))），再次点击切换顺序"
+              : "按\(option.label)排序")
+        .accessibilityLabel(active ? "\(option.label)，\(option.orderLabel(ascending: ascending))" : option.label)
+        .accessibilityHint(active ? "再次点按切换正序或倒序" : "切换为按\(option.label)排序")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var compactMenu: some View {
+        Menu {
+            Section("排序方式") {
+                ForEach(ShelfSort.allCases, id: \.self) { option in
+                    Button { select(option) } label: {
+                        if sort == option { Label(option.label, systemImage: "checkmark") }
+                        else { Text(option.label) }
+                    }
+                }
+            }
+            Section("顺序") {
+                Button { ascending = false } label: {
+                    if !ascending { Label(sort.orderLabel(ascending: false), systemImage: "checkmark") }
+                    else { Text(sort.orderLabel(ascending: false)) }
+                }
+                Button { ascending = true } label: {
+                    if ascending { Label(sort.orderLabel(ascending: true), systemImage: "checkmark") }
+                    else { Text(sort.orderLabel(ascending: true)) }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .rotationEffect(.degrees(ascending ? 180 : 0))
+                Text(sort.compactLabel)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .opacity(0.65)
+            }
+            .foregroundStyle(LibraryPalette.pine)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(LibraryPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(LibraryPalette.ink.opacity(0.07), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+            .padding(3)
+            .background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .animation(reduced ? nil : LibraryMotion.touch, value: ascending)
+        .help("排序：\(sort.label)（\(sort.orderLabel(ascending: ascending))）")
+        .accessibilityLabel("排序方式，当前按\(sort.label)，\(sort.orderLabel(ascending: ascending))")
+    }
+}
+
 struct ShelfLayoutPicker: View {
     @Binding var list: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -261,7 +439,7 @@ struct ShelfLayoutPicker: View {
             option(false, "square.grid.2x2.fill", "封面视图")
             option(true, "list.bullet", "列表视图")
         }
-        .padding(3).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+        .padding(3).background(LibraryPalette.panel, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .animation(reduced ? nil : LibraryMotion.touch, value: list)
     }
 
@@ -273,7 +451,11 @@ struct ShelfLayoutPicker: View {
                 .frame(width: 37, height: 30)
                 .background {
                     if list == value {
-                        RoundedRectangle(cornerRadius: 8).fill(LibraryPalette.surface)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(LibraryPalette.surface)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(LibraryPalette.ink.opacity(0.07), lineWidth: 0.5)
+                            }
                             .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
                             .matchedGeometryEffect(id: "layout", in: selection)
                     }

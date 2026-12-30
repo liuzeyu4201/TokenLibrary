@@ -8,7 +8,7 @@ Mac 侧栏和 iPhone 底部现有「书架」「文件夹」「笔记」「找�
 
 [人物与书库](../people.md)是下一步产品方案。[交互预览](people.html)演示本人授权设备上的第五个入口，也可以直接试用[独立笔记目录](people.html#notes)、[随书笔记](people.html#book)和[人物私人笔记](people.html#people)。这些交互仅在原型中演示。
 
-- **书架**　没有随书笔记时，点封面或书名直接开书。顶部优先展示有进度的在读 PDF 或 EPUB，点「接着读」返回原页或段落。没有进度时展示最近入藏的书，空书架可以直接添加图书。Mac 侧栏可按阅读状态快速筛选，点「全部藏书」还可以找专题、待整理、归档及更多筛选条件。
+- **书架**　没有随书笔记时，点封面或书名直接开书。顶部优先展示有进度的在读 PDF 或 EPUB，点「接着读」返回原页或段落。没有进度时展示最近入藏的书，空书架可以直接添加图书。Mac 侧栏可按阅读状态快速筛选，点「全部藏书」还可以切换专题、待整理和归档；书架栏右侧设有独立的排序开关，可按「创建时间」或「最后阅读时间」排序并切换正倒序。
 - **随书笔记**　书架和文件夹里，书名下的分支标出笔记篇数。点封面、书名、篇数或列表行，书会在原来的位置展开。点「继续阅读」进入正文，或从树状目录里选一篇笔记编辑。返回后目录保持展开。点「新建笔记」可以直接在这本书下写一篇。再点封面或向上箭头收起。篇数只统计未归档的随书笔记，不含独立笔记里的引用、书内高亮和批注。
   - 展开时，封面移到目录旁，分支和笔记按顺序出现。默认先列五篇，点「展开其余」接着看。系统开启「减弱动态效果」时，目录直接展开和收起。
   - **删除一篇随书笔记**　点笔记右侧的「…」→「删除笔记…」，核对笔记名后选「移入回收站」。也可以在 Mac 上右键点笔记，或在 iPhone 上长按笔记。原书和其他笔记都会保留。删除最后一篇后，点封面会直接开书。7 天内可到「设置」→「回收站」还原，原书仍在时，笔记会回到书下。
@@ -166,6 +166,8 @@ Mac 把「我的」展开在左侧，常用书架直接可见。iPhone 使用四
 - [The Christmas World](https://www.awwwards.com/sites/the-christmas-world) 和 [Magical Christmas](https://www.awwwards.com/sites/magical-christmas) 用远近景和雪营造冬季氛围。这里把光源集中在右侧的书屋，左侧深色天空为中文标题留出空间。
 - [Aardvark Book Club](https://www.awwwards.com/sites/aardvark-book-club) 把书当成立体物件。书架在指针悬停时短暂展示书脊和倒影，浏览时维持直立的封面网格。
 - [Obys’ Design Books](https://www.awwwards.com/sites/obys-design-books) 的目录和 [Shopify Editions Winter ’24](https://www.awwwards.com/sites/shopify-editions-winter-24) 的冷色版面提供了层级参考。书架将目录、书名、进度和操作分开排布，以钴蓝标识可操作区域。
+- 笔记字色参考 [Soo 的字体试色](https://www.awwwards.com/inspiration/type-tester-glyphs-soo-a-layered-typeface) 和 [Rechroma 的调色器](https://www.awwwards.com/inspiration/color-picker-rechroma)。用 Aa 预览字色，选中项显示对勾。首格黑色恢复默认正文色，其余五格可自定义。打开「编辑色板」后，拖动色轮或明度滑块即可试色，松手自动应用并记住颜色。
+- [Annnimate · Library Filters](https://www.awwwards.com/inspiration/library-filters-annnimate)、[SENAWA · Grid Index Filtering](https://www.awwwards.com/inspiration/grid-index-filtering-senawa) 与 [First December Films · Journal Filters](https://www.awwwards.com/inspiration/journal-filters-first-december-films) 提供了筛选与排序拆分的工具栏参考：左侧宋体标题旁低权重呈现条目数，右侧将排序切换与视图切换收拢为同高度、同圆角的控件组，不引入遮挡封面的悬浮底条或重装饰边框。
 
 ### 颜色
 

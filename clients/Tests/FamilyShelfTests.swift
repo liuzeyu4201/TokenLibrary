@@ -362,4 +362,53 @@ final class FamilyShelfTests: XCTestCase {
         XCTAssertTrue(removed.metadataJSON.contains("preserve"))
         XCTAssertEqual(removed.catalog.readingPositions.first?.pageIndex, 2)
     }
+
+    func testShelfSortOrdersByCreationTimeAndLastReadTimeWithUnknownLast() throws {
+        XCTAssertEqual(ShelfSort.allCases, [.createdAt, .lastReadAt])
+        XCTAssertEqual(ShelfSort.createdAt.label, "创建时间")
+        XCTAssertEqual(ShelfSort.lastReadAt.label, "最后阅读时间")
+
+        var olderCreated = CatalogMetadata(category: .book, title: "旧藏新读")
+        olderCreated.importedAt = Date(timeIntervalSince1970: 100)
+        olderCreated.originalFileHash = "v1"
+        olderCreated.readingPositions = [
+            .init(deviceID: "mac", pageIndex: 3, totalPages: 10, fileHash: "v1", updatedAt: Date(timeIntervalSince1970: 500)),
+            .init(deviceID: "stale", pageIndex: 8, totalPages: 10, fileHash: "old", updatedAt: Date(timeIntervalSince1970: 900))
+        ]
+
+        var newerCreated = CatalogMetadata(category: .book, title: "新藏旧读")
+        newerCreated.importedAt = Date(timeIntervalSince1970: 300)
+        newerCreated.readingPositions = [
+            .init(deviceID: "legacy", pageIndex: 1, updatedAt: Date(timeIntervalSince1970: 400))
+        ]
+
+        var unreadNew = CatalogMetadata(category: .book, title: "新藏未读")
+        unreadNew.importedAt = Date(timeIntervalSince1970: 250)
+
+        let unreadNoDate = CatalogMetadata(category: .book, title: "无日期未读")
+
+        let index = try ShelfIndex([
+            book("unread-none", unreadNoDate),
+            book("older-created", olderCreated),
+            book("unread-new", unreadNew),
+            book("newer-created", newerCreated)
+        ])
+
+        XCTAssertEqual(
+            index.results(for: .all, sortedBy: .createdAt, ascending: false).map(\.id),
+            ["newer-created", "unread-new", "older-created", "unread-none"]
+        )
+        XCTAssertEqual(
+            index.results(for: .all, sortedBy: .createdAt, ascending: true).map(\.id),
+            ["older-created", "unread-new", "newer-created", "unread-none"]
+        )
+        XCTAssertEqual(
+            index.results(for: .all, sortedBy: .lastReadAt, ascending: false).map(\.id),
+            ["older-created", "newer-created", "unread-new", "unread-none"]
+        )
+        XCTAssertEqual(
+            index.results(for: .all, sortedBy: .lastReadAt, ascending: true).map(\.id),
+            ["newer-created", "older-created", "unread-new", "unread-none"]
+        )
+    }
 }
