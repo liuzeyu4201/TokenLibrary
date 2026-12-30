@@ -11,6 +11,7 @@ Mac 和 iPhone 的[家庭图书馆](product/family-library/README.md)默认显�
 | 你要… | 打开 |
 | --- | --- |
 | 了解原件、同步和副本 | [三端存储模型](architecture/storage.md)、[配置多目标备份](operations/backup-restore.md#多目标备份) |
+| 做 UI 开发与视觉调研 | [UI 设计与 Awwwards 调研约定](product/ui-design.md)、[已选定的视觉规范](product/family-library/README.md#视觉规范) |
 | 设计家庭电子书馆 | [已选定的视觉规范](product/family-library/README.md#视觉规范)、[精简版原型](product/family-library/simple.html)、[数据与同步设计](product/family-library/architecture.md) |
 | 理解个人图书馆怎么用 | [产品设计](product/personal-library-archive.md) |
 | 看当前证据和未关闭项 | [开发与验收状态](testing/development-status.md) |
@@ -26,7 +27,7 @@ Mac 和 iPhone 的[家庭图书馆](product/family-library/README.md)默认显�
 
 | 类别 | 权威文档 | 索引 |
 | --- | --- | --- |
-| 产品 | [家庭电子书馆草案](product/family-library/README.md)、[个人图书馆与档案馆](product/personal-library-archive.md) | 本页 |
+| 产品 | [家庭电子书馆草案](product/family-library/README.md)、[个人图书馆与档案馆](product/personal-library-archive.md)、[UI 设计与 Awwwards 调研约定](product/ui-design.md) | 本页 |
 | 研究 | [体验评估](research/product-experience-audit.md)、[参考产品](research/reference-products.md)、[服务端可靠性调查](research/server-reliability-audit.md) | 本页 |
 | 路线 | [实施路线](plans/roadmap.md)、[待实现](plans/unimplemented.md) | 本页 |
 | 架构 | [组件边界](architecture/README.md) | 该页 |
