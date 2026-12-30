@@ -893,3 +893,26 @@ test('inserting a reading link at the caret preserves adjacent typing and source
   expect(await page.evaluate(url=>window.tlInsertBookLink('第[4]页',url),url)).toBe(true);
   expect(await source.inputValue()).toContain('前[第\\[4\\]页]('+url+')');
 });
+
+test('clicking and selecting a heading-led note does not shift blocks', async ({page}) => {
+  await page.setViewportSize({width: 1200, height: 800});
+  await load(page, '# 笔记标题\n\n第一段正文内容。\n\n> 引用段落内容。\n\n第二段正文内容，用来测试点击和拖选时是否发生跳动。');
+  const heading = page.locator('.ProseMirror > h1');
+  const target = page.locator('.ProseMirror > p').last();
+  await expect(heading).toHaveCSS('margin-top', '0px');
+  const initialBox = await target.boundingBox();
+  const y = initialBox.y + initialBox.height / 2;
+  await page.mouse.click(initialBox.x + 180, y);
+  await expect(page.locator('.ProseMirror > .prosemirror-virtual-cursor')).toBeAttached();
+  await expect(heading).toHaveCSS('margin-top', '0px');
+  expect((await target.boundingBox()).y).toBe(initialBox.y);
+  for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await expect(page.locator('.ProseMirror > .prosemirror-virtual-cursor')).toHaveCount(0);
+  await expect(page.locator('.milkdown-toolbar')).toHaveAttribute('data-show', 'true');
+  await expect(heading).toHaveCSS('margin-top', '0px');
+  expect((await target.boundingBox()).y).toBe(initialBox.y);
+  await page.mouse.click(initialBox.x + 260, y);
+  await expect(page.locator('.ProseMirror > .prosemirror-virtual-cursor')).toBeAttached();
+  await expect(heading).toHaveCSS('margin-top', '0px');
+  expect((await target.boundingBox()).y).toBe(initialBox.y);
+});

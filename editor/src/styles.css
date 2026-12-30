@@ -101,7 +101,8 @@ audio { width:min(100%,450px); }
 .milkdown .ProseMirror h4 { font-size:1.15em; }
 .milkdown .ProseMirror h5 { font-size:1.05em; }
 .milkdown .ProseMirror h6 { font-size:1em; }
-.milkdown .ProseMirror > :first-child { margin-top:0; }
+/* Ignore ProseMirror's leading virtual-cursor widget so selection changes never shift the first block. */
+.milkdown .ProseMirror > :nth-child(1 of :not(.ProseMirror-widget, .prosemirror-virtual-cursor)) { margin-top:0; }
 @media (max-width:720px) {
   .editor-toolbar { gap:4px 10px; padding:7px 10px; }
   #mode-picker span { padding:0 9px; }
